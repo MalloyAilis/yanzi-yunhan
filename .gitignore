@@ -1,0 +1,24 @@
+# 敏感数据（含登录 token，绝不提交）
+data/session.json
+data/token.txt
+data/*.log
+data/*.json
+data/*.png
+data/recon/
+data/snaps/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# 运行产物
+output/
+
+# 打包产物（PyInstaller）
+dist/
+build/
+*.spec
+
+# 环境
+.env
