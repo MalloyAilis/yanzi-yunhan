@@ -141,47 +141,47 @@ def _load_index() -> dict:
     return {}
 
 
-def _save_index(index: dict):
-    config.MANAGED_TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
-    _index_file().write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+def _save_index(index: dict) -> bool:
+    """写注册表；失败返回 False（不抛异常，由调用方决定提示）"""
+    try:
+        config.MANAGED_TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
+        _index_file().write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except Exception:
+        return False
 
 
 def list_templates(ttype: str | None = None) -> list[dict]:
-    """列出模板：index.json 注册的 + 目录里未注册的 .xlsx 文件（自动识别类型）。
-    ttype 为 None 返回全部，否则只返回该类型。
+    """列出模板（仅模板管理中手动添加注册的）。ttype 为 None 返回全部，否则只返回该类型。
     返回 [{name, type, file, created_at}]，按创建时间排序。"""
     index = _load_index()
     out = []
-    seen = set()
     for name, meta in index.items():
         if ttype and meta.get("type") != ttype:
             continue
         out.append({"name": name, **meta})
-        seen.add(name)
-    # 扫描目录里未注册的 .xlsx（用户手动放入的文件也能被识别）
-    if config.MANAGED_TEMPLATES_DIR.exists():
-        for f in sorted(config.MANAGED_TEMPLATES_DIR.glob("*.xlsx")):
-            name = f.stem
-            if name in seen:
-                continue
-            out.append({"name": name, "type": detect_template_type(f),
-                        "file": f.name, "created_at": ""})
-            seen.add(name)
     out.sort(key=lambda x: x.get("created_at", ""))
     return out
 
 
 def detect_template_type(path) -> str:
     """根据模板表头自动识别类型: dispatch(发函清单)/batch_make(批量制函)/batch_download(公司清单)。
-    识别顺序: 询证基准日→批量制函; 询证开始/结束日期→发函清单; 公司名称→公司清单; 默认发函清单。"""
+    识别顺序: 询证基准日→批量制函; 询证开始/结束日期→发函清单; 公司名称→公司清单; 默认发函清单。
+    文件无法读取/非有效 Excel 时返回默认 dispatch（不抛异常）。"""
     from openpyxl import load_workbook
+    wb = None
     try:
         wb = load_workbook(path, read_only=True)
         ws = wb["发函清单"] if "发函清单" in wb.sheetnames else wb.worksheets[0]
         headers = [str(c.value).strip() if c.value is not None else "" for c in ws[1]]
-        wb.close()
     except Exception:
         return "dispatch"
+    finally:
+        if wb is not None:
+            try:
+                wb.close()
+            except Exception:
+                pass
     if "询证基准日" in headers:
         return "batch_make"
     if "询证开始日期" in headers or "询证结束日期" in headers:
@@ -211,11 +211,23 @@ def add_template(name: str, ttype: str, src_path) -> str:
         else:
             raise FileExistsError(f"模板名已存在: {name}，请改名后重试（可自行编号）")
     else:
-        shutil.copy2(src, dst)
+        try:
+            shutil.copy2(src, dst)
+        except PermissionError:
+            raise OSError(f"复制模板失败：源文件可能被占用，或模板目录只读")
+        except OSError as e:
+            raise OSError(f"复制模板失败：{e}")
     index = _load_index()
     index[name] = {"type": ttype, "file": dst.name,
                    "created_at": datetime.now().isoformat()}
-    _save_index(index)
+    if not _save_index(index):
+        # 注册表写入失败：尝试清理刚复制的文件，避免残留
+        try:
+            if dst.exists():
+                dst.unlink()
+        except Exception:
+            pass
+        raise OSError(f"模板注册表写入失败（{_index_file()}），请检查模板目录权限")
     return name
 
 
@@ -320,6 +332,13 @@ def write_bank_names(template_path, rows: list[dict]) -> tuple[int, int]:
     for i, r in enumerate(rows, start=start):
         ws.cell(row=i, column=bi, value=r.get("银行名称", ""))
         ws.cell(row=i, column=oi, value=r.get("开户行名称", ""))
-    wb.save(p)
+    try:
+        wb.save(p)
+    except PermissionError:
+        wb.close()
+        raise OSError(f"写入失败：模板文件可能正被 Excel 打开，请关闭后重试")
+    except OSError as e:
+        wb.close()
+        raise OSError(f"写入失败：{e}")
     wb.close()
     return len(rows), start
