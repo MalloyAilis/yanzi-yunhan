@@ -28,6 +28,11 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    # Windows runner 默认 cp1252 编码，打印中文会 UnicodeEncodeError
+    # 强制 Python 用 UTF-8，避免 build.py 里 print 中文时报错
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: 'utf-8'
 
     steps:
       - name: 检出代码
