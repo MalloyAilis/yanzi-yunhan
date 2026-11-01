@@ -1,0 +1,71 @@
+; 雁字云函 Inno Setup 安装脚本
+; 用法：
+;   1. 先运行 _dev/build.py 生成 dist/雁字云函/（onedir exe + 依赖）
+;   2. 安装 Inno Setup 6（https://jrsoftware.org/isinfo.php）
+;   3. 用 Inno Setup 编译器打开本文件，或命令行编译：
+;      ISCC.exe installer.iss
+;   4. 产物在 Output/ 下：雁字云函安装程序_v1.0.0.exe
+;
+; 版本号从 core/config.py 读取不便，这里手动与 config.APP_VERSION 保持一致；
+; 每次发布前记得同步修改下方 MyAppVersion。
+
+#define MyAppName "雁字云函"
+#define MyAppVersion "1.0.0"
+#define MyAppPublisher "雁字云函"
+#define MyAppExeName "雁字云函.exe"
+
+[Setup]
+; 生成的安装程序文件名（带版本号，便于分发 + 更新器识别）
+AppId={{9F2D3C1A-5B8E-4D2A-9E3F-7A6C1B2D4E8F}}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+DefaultDirName={autopf}\{#MyAppName}
+DefaultGroupName={#MyAppName}
+; 允许用户选择安装目录（绿色便携用户可选 D 盘）
+DisableProgramGroupPage=yes
+; 显示「选择安装位置」页面（自定义安装路径；保留此页，勿设 DisableDirPage）
+; 默认路径追加版本号，避免不同版本互相覆盖（用户可自行修改）
+; 输出目录
+OutputDir=Output
+OutputBaseFilename={#MyAppName}安装程序_v{#MyAppVersion}
+; 压缩
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+; 中文界面（需随附 ChineseSimplified.isl，Inno Setup 官方语言包）
+; 许可文件：使用 dist/雁字云函/使用说明.txt（由 build.py 从 docs/使用说明.md 生成）
+LicenseFile=..\dist\雁字云函\使用说明.txt
+
+; 图标（安装程序 + 快捷方式）
+SetupIconFile=..\code.ico
+; 卸载器图标
+UninstallDisplayIcon={app}\{#MyAppExeName}
+
+; 权限：需管理员（默认装 Program Files，用户也可自定义到任意盘符/目录）
+PrivilegesRequired=admin
+; 升级安装：同 AppId 时覆盖旧版本，保留用户数据（data/output 不被清除）
+; 更新器用 /VERYSILENT 调用时会自动处理运行中的进程
+
+[Languages]
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："; Flags: checkedonce
+
+[Files]
+; 打包整个 dist/雁字云函 目录内容到安装目录
+Source: "..\dist\雁字云函\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Run]
+; 安装完成后可选启动程序
+Filename: "{app}\{#MyAppExeName}"; Description: "运行 {#MyAppName}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+; 卸载时清理运行时数据（可选项，默认保留用户数据，此处保留 data/output 不删）
+Type: filesandordirs; Name: "{app}\_internal"

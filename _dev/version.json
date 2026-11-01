@@ -1,0 +1,6 @@
+{
+  "version": "1.0.0",
+  "notes": "首个可安装版本：\n- 支持安装版 + 软件内自动更新\n- 系统 Chrome/Edge 自动探测",
+  "url": "https://example.com/雁字云函安装程序_v1.0.0.exe",
+  "sha256": ""
+}

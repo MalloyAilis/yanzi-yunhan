@@ -5,8 +5,13 @@ _backup/
 privateKey.pri
 解密文件/
 
-# 开发/调试脚本目录
-_dev/
+# 开发/调试脚本目录（保留构建脚本，只忽略产物与临时文件）
+_dev/Output/
+_dev/_backup/
+_dev/wheels/
+_dev/probe/
+_dev/tests/
+_dev/__pycache__/
 probe/
 tests/
 
@@ -43,3 +48,4 @@ build/
 
 # 环境
 .env
+.github_token

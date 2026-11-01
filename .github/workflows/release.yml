@@ -1,0 +1,118 @@
+# 雁字云函 · 自动构建与发布
+#
+# 触发：push 一个 v* 开头的 tag（如 v1.0.1）
+#   本地操作：
+#     1. 改 core/config.py 的 APP_VERSION = "1.0.1"
+#     2. git add -A && git commit -m "..." && git push
+#     3. git tag v1.0.1 && git push origin v1.0.1
+#
+#   push tag 后，GitHub 会自动：
+#     1. 在 Windows 云端编译出 exe（PyInstaller）
+#     2. 用 Inno Setup 制作安装程序
+#     3. 创建 Release 并上传安装程序
+#   用户端：软件内「检查更新」即可下载安装。
+#
+# 注意：tag 名必须每次不同（GitHub immutable release 机制会锁死已发布的 tag）。
+#      建议 tag 名 = v + 版本号（版本号每次递增即可）。
+
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r _dev/requirements.txt
+          pip install pyinstaller
+
+      - name: PyInstaller 打包
+        shell: bash
+        run: |
+          python _dev/build.py
+          ls -la dist/雁字云函/
+
+      - name: 安装 Inno Setup
+        shell: bash
+        run: |
+          # 用 winget 安装 Inno Setup 6（含中文语言包）
+          # 若 winget 不可用则用 choco
+          if command -v winget >/dev/null 2>&1; then
+            winget install --id JRSoftware.InnoSetup -e --accept-source-agreements --accept-package-agreements --silent || true
+          fi
+          # 兜底：choco 安装
+          if ! [ -f "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ] && ! [ -f "/c/Program Files/Inno Setup 6/ISCC.exe" ]; then
+            choco install innosetup -y --no-progress
+          fi
+          echo "=== 查找 ISCC.exe ==="
+          ls "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" 2>/dev/null || ls "/c/Program Files/Inno Setup 6/ISCC.exe" 2>/dev/null || find /c/ -name "ISCC.exe" 2>/dev/null | head -5
+
+      - name: 编译安装程序（Inno Setup）
+        shell: bash
+        run: |
+          # 定位 ISCC.exe
+          ISCC=""
+          for p in "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/c/Program Files/Inno Setup 6/ISCC.exe"; do
+            if [ -f "$p" ]; then ISCC="$p"; break; fi
+          done
+          if [ -z "$ISCC" ]; then
+            ISCC=$(find /c/ -name "ISCC.exe" 2>/dev/null | head -1)
+          fi
+          echo "ISCC = $ISCC"
+          # 确保中文语言包存在
+          ISCC_DIR=$(dirname "$ISCC")
+          ls "$ISCC_DIR/Languages/" 2>/dev/null | grep -i chinese || echo "警告：未找到中文语言包"
+          # 编译
+          "$ISCC" _dev/installer.iss
+          echo "=== Output 产物 ==="
+          ls -la _dev/Output/
+
+      - name: 读取版本号
+        id: version
+        shell: bash
+        run: |
+          VER=$(python -c "import re;print(re.search(r'APP_VERSION\s*=\s*[\"\\']([^\"\\']+)', open('core/config.py',encoding='utf-8').read()).group(1))")
+          echo "版本号 = $VER"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: 重命名为英文文件名（GitHub 会截断中文 asset 名）
+        shell: bash
+        run: |
+          VER="${{ steps.version.outputs.version }}"
+          # installer.iss 生成中文名，重命名为英文名避免截断
+          if [ -f "_dev/Output/雁字云函安装程序_v${VER}.exe" ]; then
+            mv "_dev/Output/雁字云函安装程序_v${VER}.exe" "_dev/Output/YanziYunhan_Setup_v${VER}.exe"
+            echo "已重命名"
+          fi
+          ls -la _dev/Output/
+
+      - name: 创建 Release 并上传
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "雁字云函 v${{ steps.version.outputs.version }}"
+          body: "雁字云函 v${{ steps.version.outputs.version }} 自动构建发布。下载安装程序双击即可安装，支持自定义安装路径。"
+          files: |
+            _dev/Output/YanziYunhan_Setup_*.exe
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
