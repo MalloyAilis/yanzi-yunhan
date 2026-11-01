@@ -74,6 +74,59 @@ Type: filesandordirs; Name: "{app}\_internal"
 [Code]
 var
   DataDirPage: TInputDirWizardPage;
+  SavedDataDir: string;
+  IsUpgrade: Boolean;
+
+{ 清理安装目录下旧版程序文件（升级时调用），保留 data_dir.txt（记录用户数据目录）。}
+procedure CleanOldInstall(const AppDir: string);
+var
+  FindRec: TFindRec;
+  FullPath: string;
+begin
+  if not DirExists(AppDir) then
+    Exit;
+  { 先记住 data_dir.txt 内容（可能尚未在 InitializeSetup 读取到，双保险）}
+  { 遍历并删除 AppDir 下所有文件与子目录，但跳过 data_dir.txt }
+  if FindFirst(ExpandConstant(AppDir + '\*'), FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        begin
+          FullPath := ExpandConstant(AppDir + '\' + FindRec.Name);
+          if CompareText(FindRec.Name, 'data_dir.txt') = 0 then
+            Continue;  { 保留 data_dir.txt }
+          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+            DelTree(FullPath, True, True, True)
+          else
+            DeleteFile(FullPath);
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+function InitializeSetup(): Boolean;
+var
+  OldDataDir: string;
+  OldDataDirFile: string;
+begin
+  Result := True;
+  { 升级前：读取旧版安装目录下的 data_dir.txt，记住用户上次选的数据目录，}
+  { 供清理安装目录后回填，避免升级后用户数据目录被重置为默认。 }
+  OldDataDirFile := ExpandConstant('{app}\data_dir.txt');
+  if FileExists(OldDataDirFile) then
+  begin
+    if LoadStringFromFile(OldDataDirFile, OldDataDir) then
+    begin
+      OldDataDir := Trim(OldDataDir);
+      if OldDataDir <> '' then
+        SavedDataDir := OldDataDir;
+    end;
+  end;
+end;
 
 procedure InitializeWizard;
 begin
@@ -88,7 +141,11 @@ begin
     ''
   );
   DataDirPage.Add('');
-  DataDirPage.Values[0] := ExpandConstant('{localappdata}\{#MyAppName}');
+  { 优先回填旧版数据目录；无旧版则用默认 }
+  if SavedDataDir <> '' then
+    DataDirPage.Values[0] := SavedDataDir
+  else
+    DataDirPage.Values[0] := ExpandConstant('{localappdata}\{#MyAppName}');
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -109,6 +166,15 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   DataDirFile: string;
 begin
+  { 安装文件前（ssInstall）：若是升级安装，先清空旧版程序文件，避免 _internal 等}
+  { 旧依赖残留累积。只清安装目录，不碰数据目录（数据目录在别处）。}
+  if CurStep = ssInstall then
+  begin
+    IsUpgrade := FileExists(ExpandConstant('{app}\{#MyAppExeName}'));
+    if IsUpgrade then
+      CleanOldInstall(ExpandConstant('{app}'));
+  end;
+
   { 安装完成后，把用户选择的数据目录写入安装目录下的 data_dir.txt，供程序启动读取 }
   if CurStep = ssPostInstall then
   begin
