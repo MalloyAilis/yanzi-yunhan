@@ -110,7 +110,7 @@ end;
 
 function InitializeSetup(): Boolean;
 var
-  OldDataDir: string;
+  OldDataDir: AnsiString;
   OldDataDirFile: string;
 begin
   Result := True;
@@ -121,9 +121,8 @@ begin
   begin
     if LoadStringFromFile(OldDataDirFile, OldDataDir) then
     begin
-      OldDataDir := Trim(OldDataDir);
-      if OldDataDir <> '' then
-        SavedDataDir := OldDataDir;
+      if Trim(OldDataDir) <> '' then
+        SavedDataDir := Trim(OldDataDir);
     end;
   end;
 end;
