@@ -114,7 +114,7 @@ var
 begin
   { 升级前：读取旧版安装目录下的 data_dir.txt，记住用户上次选的数据目录，}
   { 供清理安装目录后回填，避免升级后用户数据目录被重置为默认。}
-  { 注意：必须在 InitializeWizard 里读（此时 {app} 已初始化），不能在 InitializeSetup 里读。}
+  { 注意：必须在 InitializeWizard 里读（此时 app 常量已初始化），不能在 InitializeSetup 里读。}
   OldDataDirFile := ExpandConstant('{app}\data_dir.txt');
   if FileExists(OldDataDirFile) then
   begin
