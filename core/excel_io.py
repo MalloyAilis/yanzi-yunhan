@@ -258,3 +258,51 @@ def write_result(path, headers, rows):
     for row in rows:
         ws.append([row.get(h, "") for h in headers])
     wb.save(path)
+
+
+def mark_failed_rows(path, failed_values, sheet_name="发函清单", header="银行账号",
+                     color="FFFF0000"):
+    """按「银行账号」把失败行标红（整行字体红色），非失败数据行清除红字。
+    直接修改原文件；返回标红行数。failed_values 为需标红的银行账号集合。"""
+    from copy import copy
+    from openpyxl.styles import Color
+    failed_values = {str(v).strip() for v in (failed_values or []) if str(v).strip()}
+    p = Path(path)
+    if not p.exists():
+        return 0
+    try:
+        wb = load_workbook(p)
+    except Exception:
+        return 0
+    try:
+        ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.worksheets[0]
+        col = None
+        for c in range(1, ws.max_column + 1):
+            if str(ws.cell(row=1, column=c).value or "").strip() == header:
+                col = c
+                break
+        if col is None:
+            return 0
+        n = 0
+        for r in range(2, ws.max_row + 1):
+            val = str(ws.cell(row=r, column=col).value or "").strip()
+            if not val:
+                continue
+            is_failed = val in failed_values
+            for c in range(1, ws.max_column + 1):
+                cc = ws.cell(row=r, column=c)
+                f = copy(cc.font)
+                f.color = Color(rgb=color) if is_failed else None
+                cc.font = f
+            if is_failed:
+                n += 1
+        try:
+            wb.save(p)
+        except Exception:
+            return n  # 保存失败（如文件被占用）仍返回已处理行数
+        return n
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Auto Bank-Confirmation GUI（customtkinter，暖奶油单色）
+"""雁字云函 GUI（customtkinter，暖奶油单色）
 设计文档: docs/ARCHITECTURE.md 板块十二（GUI）
 职责: 主界面(登录常驻顶栏 + Tabview 功能面板 + 日志区)。
      新增功能: FUNCTIONS 注册表 + App.on_* 方法(见 ARCHITECTURE.md 扩展指南)。
@@ -10,11 +10,11 @@ import queue
 import threading
 import time
 from pathlib import Path
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from core import accounts, config, template_manager
+from core import config, template_manager
 from gui.worker import Worker
 
 
@@ -57,6 +57,7 @@ FUNCTIONS = [
                 "title": "批量发函（逐条制函）",
                 "desc": "按发函清单逐条自动制作函证。清单需含「询证开始日期 / 询证结束日期」列。",
                 "template": config.DISPATCH_TEMPLATE,
+                "mode": True,
                 "action": "开始执行",
                 "handler": "on_dispatch",
             },
@@ -64,6 +65,7 @@ FUNCTIONS = [
                 "title": "批量制函（一窗口多函证）",
                 "desc": "一窗口多函证批量生成，保存为待提交状态，不会实际提交。",
                 "template": config.BATCH_MAKE_TEMPLATE,
+                "mode": True,
                 "action": "开始执行",
                 "handler": "on_batch_make",
             },
@@ -81,7 +83,7 @@ FUNCTIONS = [
             },
             {
                 "title": "批量下载（按公司归档）",
-                "desc": "按公司清单逐个筛选下载，ZIP 按公司归档。先清空筛选区再筛选。",
+                "desc": "按公司清单逐个筛选下载（状态固定为「待验收」），ZIP 按公司归档到 output/批量下载_日期_序号/（不覆盖）。",
                 "template": config.COMPANY_LIST_TEMPLATE,
                 "action": "开始执行",
                 "handler": "on_batch_download",
@@ -91,6 +93,12 @@ FUNCTIONS = [
                 "desc": "抓取银行信息专区数据，供制函或查询使用。",
                 "action": "开始抓取",
                 "handler": "on_scrape",
+            },
+            {
+                "title": "删除待提交函证（测试清理）",
+                "desc": "列出并删除当前账号的全部「待提交」函证，仅用于清理测试数据；删除前会二次确认，删除不可恢复。",
+                "action": "查询并删除",
+                "handler": "on_delete_confirms",
             },
         ],
     },
@@ -103,30 +111,72 @@ TEMPLATE_FUNCS = {
     "on_batch_download": (config.COMPANY_LIST_TEMPLATE, "选择公司清单模板（批量下载按公司筛选）"),
 }
 
-# ---- 多账号制函：每个账号行下拉框选功能，底部「一键运行」并行执行 ----
-# 功能键 = accounts 模板键 = Worker task 名（dispatch / batch_make）
-MULTI_BTN_LABELS = {
-    "dispatch": "发函清单",
-    "batch_make": "批量制函",
-}
-MULTI_EXEC_LABELS = {
-    "dispatch": "逐条制函",
-    "batch_make": "批量制函",
-}
-# 显示名 → 功能键（下拉框读取用）
-MULTI_EXEC_KEYS = {v: k for k, v in MULTI_EXEC_LABELS.items()}
-MULTI_TEMPLATE_INFO = {
-    "dispatch": (config.DISPATCH_TEMPLATE, "选择发函清单模板（逐条制函）"),
-    "batch_make": (config.BATCH_MAKE_TEMPLATE, "选择批量制函模板（一窗口多函证）"),
-}
+# 批量制函方式：显示名 → Worker params["mode"]（API 直连为主，浏览器模拟为回退）
+BATCH_MODE_LABELS = {"API 直连（快）": "api", "浏览器模拟（回退）": "browser"}
+
+# 顶栏会话控件：左段「登录」按钮 + 右段小箭头下拉（动作菜单，选中即执行）
+# 下拉只列次要动作，「登录」由左段按钮承担，故不出现在候选中
+SESSION_MENU_VALUES = ["断开登录", "打开网站"]
+SESSION_MENU_EMPTY = ""  # 下拉箭头段平时不显示文字，只露箭头
+
+
+def _adaptive_window(screen_w: int, screen_h: int):
+    """按屏幕尺寸算窗口 (w, h, x, y) 与最小尺寸，供 App 自适应使用（单位：逻辑像素）。
+
+    小屏 / 高缩放下避免窗口比屏幕还大而被裁切：先按屏幕留边，再落下限，最后不超屏幕。
+    屏幕尺寸传入 0 或异常值时由调用方兜底，不在此处理。
+    """
+    w = min(1050, screen_w - 80)           # 目标宽：不超过 屏宽 - 80
+    h = min(720, screen_h - 120)           # 目标高：不超过 屏高 - 120
+    w = max(w, 800)                        # 下限，避免算出过小的窗口
+    h = max(h, 560)
+    w = min(w, screen_w)                   # 再确保不大于屏幕
+    h = min(h, screen_h)
+    x = max((screen_w - w) // 2, 0)        # 水平居中
+    y = max((screen_h - h) // 2 - 20, 0)   # 垂直居中略上移（底部有任务栏），不为负
+    min_w = min(800, screen_w)             # 最小尺寸也跟着收紧，不超过屏幕
+    min_h = min(560, screen_h)
+    return w, h, x, y, min_w, min_h
 
 
 class App:
     def __init__(self, root: ctk.CTk):
         self.root = root
         root.title("")  # 标题栏不显示程序名称
-        root.geometry("1050x720")
-        root.minsize(950, 600)
+        # --- TEMP DPI PROBE (remove later) ---
+        try:
+            from customtkinter import ScalingTracker as _ST
+            import os as _os, sys as _sys, datetime as _dt
+            _lp = _os.path.join(_os.environ.get("TEMP", "."), "ppt-maker")
+            _os.makedirs(_lp, exist_ok=True)
+            _lf = _os.path.join(_lp, "dpi_probe.txt")
+
+            def _probe(tag, r=root):
+                try:
+                    with open(_lf, "a", encoding="utf-8") as f:
+                        f.write(f"{_dt.datetime.now().strftime('%H:%M:%S.%f')} frozen={getattr(_sys, 'frozen', False)} "
+                                f"[{tag}] dpi={_ST.get_window_dpi_scaling(r)} win={_ST.get_window_scaling(r)} "
+                                f"screen={r.winfo_screenwidth()}x{r.winfo_screenheight()}\n")
+                except Exception:
+                    pass
+            _probe("before-geometry")
+            root.after(0, lambda: _probe("after0"))
+            root.after(300, lambda: _probe("after300"))
+        except Exception:
+            pass
+        # 窗口尺寸按屏幕自适应，避免小屏/高缩放下窗口超出屏幕被裁切
+        try:
+            _sw = root.winfo_screenwidth()
+            _sh = root.winfo_screenheight()
+        except Exception:
+            _sw = _sh = 0
+        if _sw > 0 and _sh > 0:
+            _w, _h, _x, _y, _minw, _minh = _adaptive_window(_sw, _sh)
+            root.geometry(f"{_w}x{_h}+{_x}+{_y}")
+            root.minsize(_minw, _minh)
+        else:                              # 兜底：拿不到屏幕尺寸就用原默认值
+            root.geometry("1050x720")
+            root.minsize(950, 600)
         root.configure(fg_color=BG)
         # 标题栏彻底隐藏图标 + 任务栏图标=exe 照片：
         # 关键：root.winfo_id() 返回的是 Tk 子窗口，真正可见顶层(TkTopLevel)
@@ -182,6 +232,11 @@ class App:
         self.run_buttons = {}     # handler -> 「开始执行」按钮
         self.path_labels = {}     # handler -> 模板名标签
         self.template_menus = {}  # handler -> 模板下拉框
+        self.mode_menus = {}      # handler -> 制函方式下拉框（批量制函）
+
+        # 顶栏会话控件（左段登录按钮 + 右段下拉，_build_topbar 中创建）
+        self.session_login_btn = None
+        self.session_menu = None
 
         # tkinter 线程安全: Worker 线程只入队, 主线程轮询执行 UI 更新
         self.ui_queue = queue.Queue()
@@ -189,9 +244,23 @@ class App:
         self._build_topbar()
         self._build_content()
         self._build_logbar()
-        self._refresh_template_menus()
+        self._refresh_template_menus(silent=True)
         self._refresh_session()
         self.root.after(100, self._poll_ui)
+        self._start_compat_check()  # 启动时自检平台前端是否变化
+        # 浏览器解析提示（系统 Chrome/Edge 优先，跨电脑自动探测）
+        try:
+            from core import browser as _b
+            self._log(f"[浏览器] 本次将使用：{_b.describe_browser()}")
+        except Exception:
+            pass
+        # 若已有有效会话，顺带做写入自检（否则等登录成功后触发）
+        try:
+            from core import browser as _b
+            if _b.session_status().get("status") == "valid":
+                self._run_write_selfcheck()
+        except Exception:
+            pass
 
     # ---------- 顶栏（会话常驻） ----------
     def _build_topbar(self):
@@ -203,23 +272,57 @@ class App:
         inner.pack(fill="both", padx=14, pady=6)
 
         # 左：标题
-        ctk.CTkLabel(inner, text="Auto Bank-Confirmation", font=self.fh,
+        ctk.CTkLabel(inner, text="雁字云函", font=self.fh,
                      text_color=TEXT).pack(side="left")
+        # 左：版本号（v1.0.0），紧跟标题，弱化显示
+        try:
+            self.version_label = ctk.CTkLabel(
+                inner, text=f"v{config.APP_VERSION}", font=self.fxs,
+                text_color=SUB)
+            self.version_label.pack(side="left", padx=(6, 0))
+        except Exception:
+            self.version_label = None
+        # 左：平台自检提示（启动时自动检查前端是否变化）
+        self.compat_text = ctk.CTkLabel(inner, text="自检中…", font=self.fxs,
+                                        text_color=SUB)
+        self.compat_text.pack(side="left", padx=(12, 0))
+        # 左：写入自检提示（登录后自动试写 1 条并删除）
+        self.write_text = ctk.CTkLabel(inner, text="", font=self.fxs, text_color=SUB)
+        self.write_text.pack(side="left", padx=(10, 0))
 
-        # 右：会话状态 + 登录按钮
+        # 右：会话状态 + 刷新 + 会话分段控件
         right = ctk.CTkFrame(inner, fg_color="transparent")
         right.pack(side="right")
+        # 检查更新按钮（联网比对版本；后台线程执行，不阻塞界面）
+        self.check_update_btn = self._button(right, "检查更新", self.on_check_update,
+                                             kind="secondary")
+        self.check_update_btn.pack(side="left", padx=(0, 12))
         self.session_dot = ctk.CTkLabel(right, text="●", font=self.fs,
                                         text_color=DOT_OFF)
         self.session_dot.pack(side="left")
         self.session_text = ctk.CTkLabel(right, text="未登录", font=self.fs,
                                          text_color=SUB)
-        self.session_text.pack(side="left", padx=(4, 12))
-        self.login_btn = self._button(right, "登录", self.on_login, kind="secondary")
-        self.login_btn.pack(side="left")
-        # 手动刷新会话状态（重读 session.json 的 token 有效期，看真实过期情况）
-        self.refresh_btn = self._button(right, "刷新", self._refresh_session, kind="secondary")
-        self.refresh_btn.pack(side="left", padx=(6, 0))
+        self.session_text.pack(side="left", padx=(4, 10))
+        # 浏览器风格刷新：小方形图标按钮，只显示圆形箭头 glyph
+        self.refresh_btn = self._button(right, "↻", self._refresh_session,
+                                        kind="secondary", width=34)
+        self.refresh_btn.configure(font=ctk.CTkFont(family="Segoe UI", size=15))
+        self.refresh_btn.pack(side="left")
+        # 会话分段控件：左段「登录」按钮（点即登录，文字随状态变化）+ 右段小箭头下拉
+        # 两段紧贴拼成一体；下拉只含次要动作（断开登录 / 打开网站），不含「登录」
+        self.session_login_btn = self._button(right, "登录", self.on_login,
+                                              kind="secondary", width=76)
+        self.session_login_btn.pack(side="left", padx=(6, 0))
+        self.session_menu = ctk.CTkOptionMenu(
+            right, values=SESSION_MENU_VALUES,
+            command=self._on_session_action,
+            font=self.fb, fg_color=SURF, button_color=ACC,
+            button_hover_color=ACC_H, text_color=TEXT,
+            dropdown_fg_color=SURF, dropdown_hover_color=ACC_H,
+            dropdown_text_color=TEXT, corner_radius=6,
+            height=30, width=32, dynamic_resizing=False)
+        self.session_menu.set(SESSION_MENU_EMPTY)  # 平时只露箭头
+        self.session_menu.pack(side="left")
 
     # ---------- 功能面板（Tabview 分段标签） ----------
     def _build_content(self):
@@ -237,18 +340,29 @@ class App:
         # 发函管理（合并批量发函 + 批量制函）
         self.tabview.add("发函管理")
         self._build_group_tab(self.tabview.tab("发函管理"), FUNCTIONS[1]["items"])
+        self._build_open_folder_row(self.tabview.tab("发函管理"))
 
-        # 并行发函（原多账号制函）
-        self.tabview.add("并行发函")
-        self._build_multi_tab()
+        # 函证状态（独立标签页）
+        self.tabview.add("函证状态")
+        self._build_status_tab()
+        self._build_open_folder_row(self.tabview.tab("函证状态"))
 
         # 函证管理（合并查询回函 + 批量下载 + 抓取银行信息）— 倒数第二个窗口
         self.tabview.add("函证管理")
         self._build_group_tab(self.tabview.tab("函证管理"), FUNCTIONS[2]["items"])
 
-        # 模板管理（集中管理模板 + 开户行识别写入）— 最后一个窗口
-        self.tabview.add("模板管理")
-        self._build_template_tab()
+        # 函证解密（内置国密 SM2/SM4/SM3 批量自动化解密）
+        self.tabview.add("函证解密")
+        self._build_encdec_tab()
+
+    def on_open_template_folder(self):
+        """打开模板文件夹（templates/）——模板即该目录下的 xlsx 文件。"""
+        try:
+            import os
+            config.TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(config.TEMPLATES_DIR))
+        except Exception as e:
+            self._log(f"打开模板文件夹失败：{e}", status="err")
 
     def _build_group_tab(self, tab, fns):
         """在一个 tab 内构建多个功能区块（垂直排列）"""
@@ -276,7 +390,7 @@ class App:
         row.pack(anchor="w", pady=(12, 0))
 
         if "template" in fn:
-            # 模板下拉框（数据源 = 模板管理里对应类型的模板）
+            # 模板下拉框（数据源 = templates/ 文件夹下的 xlsx）
             ctk.CTkLabel(row, text="模板：", font=self.fs,
                          text_color=TEXT).pack(side="left")
             self.template_menus[handler] = ctk.CTkOptionMenu(
@@ -289,6 +403,19 @@ class App:
                 height=30, width=220)
             self.template_menus[handler].set("（无模板）")
             self.template_menus[handler].pack(side="left")
+            if fn.get("mode"):
+                # 制函方式：API 直连（默认，快）/ 浏览器模拟（回退）
+                ctk.CTkLabel(row, text="制函方式：", font=self.fs,
+                             text_color=TEXT).pack(side="left", padx=(12, 0))
+                self.mode_menus[handler] = ctk.CTkOptionMenu(
+                    row, values=list(BATCH_MODE_LABELS.keys()),
+                    font=self.fb, fg_color=INPUT, button_color=ACC,
+                    button_hover_color=ACC_H, text_color=TEXT,
+                    dropdown_fg_color=SURF, dropdown_hover_color=ACC_H,
+                    dropdown_text_color=TEXT, corner_radius=6,
+                    height=30, width=150)
+                self.mode_menus[handler].set(list(BATCH_MODE_LABELS.keys())[0])
+                self.mode_menus[handler].pack(side="left")
             self.run_buttons[handler] = self._button(
                 row, fn["action"],
                 command=lambda h=handler: getattr(self, h)(),
@@ -349,18 +476,80 @@ class App:
                                             text_color=SUB)
             else:
                 self.session_text.configure(text="已登录", text_color=TEXT)
-            self.login_btn.configure(text="重新登录")
+            self.session_login_btn.configure(text="重新登录")
         else:
             self.session_dot.configure(text="○", text_color=DOT_OFF)
             self.session_text.configure(
                 text="未登录" if st["status"] == "missing" else "会话已过期",
                 text_color=SUB)
-            self.login_btn.configure(text="登录")
+            self.session_login_btn.configure(text="登录")
 
-    # ---------- 模板下拉框（数据源 = 模板管理） ----------
-    def _refresh_template_menus(self):
-        """刷新所有功能 tab 的模板下拉框（列出模板管理里的全部模板，不分类）"""
+    def _on_session_action(self, choice):
+        """会话下拉（只含断开登录 / 打开网站）：选中即执行，随后复位为纯箭头。"""
+        if choice == "断开登录":
+            self.on_logout()
+        elif choice == "打开网站":
+            self.on_open_site()
+        # 动作菜单：执行后不保留选项文字，只露箭头
+        if self.session_menu is not None:
+            self.session_menu.set(SESSION_MENU_EMPTY)
+
+    # ---------- 启动自检（平台前端是否变化） ----------
+    def _start_compat_check(self):
+        self.compat_text.configure(text="自检中…", text_color=SUB)
+        threading.Thread(target=self._compat_worker, daemon=True).start()
+
+    def _compat_worker(self):
+        try:
+            from core import compat
+            r = compat.check(log=lambda m: self._log(f"[自检] {m}"))
+        except Exception as e:
+            r = {"changed": False, "key_ok": None, "use_browser": False,
+                 "note": f"自检异常：{type(e).__name__}"}
+        self.ui_queue.put((self._set_compat_status, (r,)))  # 回主线程更新顶栏
+        self._log(f"[自检] {r.get('note', '')}",
+                  status="warn" if r.get("use_browser") else "info")
+
+    def _set_compat_status(self, r):
+        self.compat_result = r  # 供制函时参考（前端已变则改用浏览器模式）
+        self.compat_text.configure(text=f"自检：{self._compat_short(r)}",
+                                   text_color=TEXT if r.get("changed") else SUB)
+
+    @staticmethod
+    def _compat_short(r):
+        if r.get("use_browser"):
+            return "前端已变，建议浏览器模式"
+        if r.get("changed"):
+            return "前端已更新（密钥未变）"
+        if r.get("key_ok") is None:
+            return "无法访问，未检查"
+        return "正常"
+
+    # ---------- 写入自检（登录后试写 1 条并立即删除） ----------
+    def _run_write_selfcheck(self):
+        self.write_text.configure(text="写入自检：检查中…", text_color=SUB)
+        threading.Thread(target=self._write_selfcheck_worker, daemon=True).start()
+
+    def _write_selfcheck_worker(self):
+        try:
+            from core import api
+            ok, msg = api.probe_write()
+        except Exception as e:
+            ok, msg = False, f"{type(e).__name__}: {e}"
+        self.ui_queue.put((self._set_write_status, (ok, msg)))  # 回主线程更新顶栏
+        self._log(f"[写入自检] {msg}", status="ok" if ok else "warn")
+
+    def _set_write_status(self, ok, msg):
+        self.write_result = {"ok": ok, "msg": msg}
+        self.write_text.configure(text=f"写入自检：{'正常' if ok else '异常'}",
+                                  text_color=TEXT if ok else SUB)
+
+    # ---------- 模板下拉框（数据源 = templates/ 文件夹） ----------
+    def _refresh_template_menus(self, silent=False):
+        """刷新所有功能 tab 的模板下拉框（列出 templates/ 下的全部 xlsx 文件）"""
         all_names = [t["name"] for t in template_manager.list_templates()]
+        if not silent:
+            self._log(f"已刷新模板列表：templates/ 下共 {len(all_names)} 个模板", status="ok")
         for handler in TEMPLATE_FUNCS:
             menu = self.template_menus.get(handler)
             if menu is None:
@@ -459,7 +648,7 @@ class App:
             return None
         p = template_manager.get_path(name)
         if p is None:
-            self._log(f"模板 [{name}] 文件不存在，请到「模板管理」重新添加", status="err")
+            self._log(f"模板 [{name}] 文件不存在，请把模板放入 templates/ 文件夹（或点「打开模板文件夹」）", status="err")
         return p
 
     def on_dispatch(self):
@@ -468,8 +657,15 @@ class App:
             if not self.selected.get("on_dispatch"):
                 self._log("请先在模板下拉框选择发函清单模板", status="warn")
             return
-        self._log(f"开始批量发函，{p}")
-        Worker("dispatch", {"excel": str(p)}, self._progress, self._done).start()
+        mode_label = (self.mode_menus["on_dispatch"].get()
+                      if "on_dispatch" in self.mode_menus else "API 直连（快）")
+        mode = BATCH_MODE_LABELS.get(mode_label, "api")
+        if mode == "api" and getattr(self, "compat_result", {}).get("use_browser"):
+            self._log("[自检] 平台前端已变化，本次改用「浏览器模拟」", status="warn")
+            mode = "browser"
+        self._log(f"开始逐条制函（{'API 直连' if mode == 'api' else '浏览器模拟'}），仅保存待提交")
+        Worker("dispatch", {"excel": str(p), "mode": mode},
+               self._progress, self._done).start()
 
     def on_batch_make(self):
         p = self._selected_template_path("on_batch_make")
@@ -477,9 +673,18 @@ class App:
             if not self.selected.get("on_batch_make"):
                 self._log("请先在模板下拉框选择批量制函模板", status="warn")
             return
-        self._log("开始批量制函，一窗口多函证")
-        self._log("仅点保存，函证保存为待提交状态，不会提交")
-        Worker("batch_make", {"excel": str(p)}, self._progress, self._done).start()
+        mode_label = (self.mode_menus["on_batch_make"].get()
+                      if "on_batch_make" in self.mode_menus else "API 直连（快）")
+        mode = BATCH_MODE_LABELS.get(mode_label, "api")
+        if mode == "api" and getattr(self, "compat_result", {}).get("use_browser"):
+            self._log("[自检] 平台前端已变化，本次改用「浏览器模拟」", status="warn")
+            mode = "browser"
+        if mode == "api":
+            self._log("开始批量制函（API 直连），函证保存为待提交状态，不会提交")
+        else:
+            self._log("开始批量制函（浏览器模拟），仅点保存，函证保存为待提交状态，不会提交")
+        Worker("batch_make", {"excel": str(p), "mode": mode},
+               self._progress, self._done).start()
 
     def on_query(self):
         self._log("开始查询回函情况")
@@ -491,13 +696,137 @@ class App:
             if not self.selected.get("on_batch_download"):
                 self._log("请先在模板下拉框选择公司清单模板", status="warn")
             return
-        self._log("开始批量下载，按公司清单逐个筛选下载，ZIP按公司归档")
-        self._log("注意，先清空筛选区，按公司名称筛选，勾选后批量下载")
+        self._log("开始批量下载（按公司清单筛选；状态固定为「待验收」）")
         Worker("batch_download", {"excel": str(p)}, self._progress, self._done).start()
 
     def on_scrape(self):
         self._log("开始抓取银行信息")
         Worker("scrape", {}, self._progress, self._done).start()
+
+    # ---------- 删除待提交函证（测试清理，二次确认防误触） ----------
+    def on_delete_confirms(self):
+        self._log("查询当前账号的「待提交」函证...")
+        threading.Thread(target=self._fetch_confirms_worker, daemon=True).start()
+
+    def _fetch_confirms_worker(self):
+        try:
+            from core import api
+            rows = api.list_confirmations()  # 默认待提交 010
+            self.ui_queue.put((self._confirm_delete, (rows,)))  # 回主线程弹确认框
+        except Exception as e:
+            self._log(f"查询失败，{type(e).__name__}，{e}", status="err")
+
+    def _confirm_delete(self, rows):
+        """主线程：列出待删除清单 + 二次确认（默认「否」）"""
+        if not rows:
+            self._log("没有待提交函证，无需删除", status="warn")
+            return
+        for i, r in enumerate(rows, 1):
+            self._log(f"  {i}. {r.get('enterpriseName', '')} | {r.get('projectName', '')} | "
+                      f"{r.get('bankName', '')} | {r.get('createTime', '')} | "
+                      f"{r.get('upstreamEventSerialNo', '')}")
+        n = len(rows)
+        ok = messagebox.askyesno(
+            "确认删除待提交函证",
+            f"将删除当前账号的全部 {n} 条「待提交」函证。\n\n"
+            f"此操作不可恢复，请先核对上方日志中的清单！\n\n确认继续？",
+            icon="warning", default="no")
+        if not ok:
+            self._log("已取消删除", status="warn")
+            return
+        self._log(f"开始删除 {n} 条待提交函证...")
+        threading.Thread(target=self._delete_confirms_worker, args=(rows,), daemon=True).start()
+
+    def _delete_confirms_worker(self, rows):
+        from core import api
+        total = len(rows)
+        ok = 0
+        for i, r in enumerate(rows, 1):
+            sn = r.get("upstreamEventSerialNo")
+            try:
+                api.delete_confirmation(sn)
+                ok += 1
+                self._progress(i, total, {"银行账号": r.get("enterpriseName", ""),
+                                          "状态": "已删除", "失败原因": str(sn)})
+            except Exception as e:
+                self._progress(i, total, {"银行账号": r.get("enterpriseName", ""),
+                                          "状态": "失败", "失败原因": str(e)})
+        self._log(f"删除完成，成功 {ok} 条，失败 {total - ok} 条", status="ok")
+
+    # ---------- 函证状态管理 ----------
+    def on_status_refresh(self):
+        filters = {k: e.get().strip()
+                   for k, e in getattr(self, "status_filter_entries", {}).items()
+                   if e.get().strip()}
+        if filters:
+            self._log(f"筛选条件：{filters}")
+        self._log("开始刷新函证状态（按平台筛选项拉取，输出到 output/函证状态/，不覆盖模板）")
+        Worker("status_refresh", {"filters": filters}, self._progress, self._done).start()
+
+    def on_check_update(self):
+        """检查更新：联网比对版本，有新版则询问是否下载升级。"""
+        self._log("正在检查更新…")
+        self.check_update_btn.configure(state="disabled")
+
+        def _run():
+            from core import updater
+            try:
+                res = updater.check_update()
+            except Exception as e:
+                res = updater.UpdateResult(ok=False, message=f"检查更新异常：{e}")
+            # 回主线程弹窗/显示结果
+            self.ui_queue.put((self._on_update_result, (res,)))
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _on_update_result(self, res):
+        """主线程处理检查更新结果（弹窗提示）。"""
+        self.check_update_btn.configure(state="normal")
+        if not res.ok:
+            self._log(res.message, status="warn")
+            messagebox.showinfo("检查更新", res.message)
+            return
+        if not res.has_update:
+            self._log(res.message, status="ok")
+            messagebox.showinfo("检查更新", f"{res.message}\n\n无需更新。")
+            return
+        # 有新版本
+        notes = res.notes or "（无更新说明）"
+        body = (f"发现新版本 v{res.latest}（当前 v{res.local}）\n\n"
+                f"更新内容：\n{notes}\n\n是否立即下载并更新？")
+        if not messagebox.askyesno("发现新版本", body, icon="info", default="yes"):
+            self._log("已取消更新", status="warn")
+            return
+        self._do_update(res)
+
+    def _do_update(self, res):
+        """确认后执行下载 + 静默升级。"""
+        self._log("开始下载更新…")
+        self.check_update_btn.configure(state="disabled")
+
+        def _run():
+            from core import updater
+            try:
+                # 需要重新拿一次带 url 的结果（check_update 已含 url，但 run_update 会再校验）
+                result = updater.run_update(
+                    progress_cb=lambda step, text: self._log(f"[更新] {text}"))
+            except Exception as e:
+                result = updater.UpdateResult(ok=False, message=f"更新异常：{e}")
+            self.ui_queue.put((self._on_update_done, (result,)))
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _on_update_done(self, res):
+        self.check_update_btn.configure(state="normal")
+        if res.ok and res.has_update:
+            self._log(f"已启动安装程序，升级到 v{res.latest}，请稍候…", status="ok")
+            messagebox.showinfo(
+                "正在更新",
+                f"安装程序已启动，正在升级到 v{res.latest}。\n\n"
+                "升级完成后程序会自动重启。")
+        else:
+            self._log(res.message, status="err")
+            messagebox.showerror("更新失败", res.message)
 
     def on_login(self):
         from core import browser
@@ -505,7 +834,8 @@ class App:
         def _run():
             try:
                 self._log("准备打开浏览器")
-                with browser.open_browser(storage_state=None, use_saved_session=False) as (page, ctx):
+                with browser.open_browser(storage_state=None, use_saved_session=False,
+                                          log=lambda m: self._log(f"[登录] {m}")) as (page, ctx):
                     browser.goto(page, config.LOGIN_URL, wait=3)
                     self._log("请在浏览器中登录，登录成功后自动保存会话")
                     deadline = time.time() + 600
@@ -527,6 +857,7 @@ class App:
                             self._log("检测到登录，正在保存会话")
                             if browser.save_session(ctx):
                                 self._log("会话已保存")
+                                self._run_write_selfcheck()  # 登录成功后做写入自检
                             else:
                                 self._log("会话保存失败，请重新登录", status="err")
                             self.ui_queue.put((self._refresh_session, ()))
@@ -538,392 +869,212 @@ class App:
 
         threading.Thread(target=_run, daemon=True).start()
 
-    # ---------- 多账号制函 ----------
-    def _build_multi_tab(self):
-        tab = self.tabview.tab("并行发函")
+    def on_logout(self):
+        """断开登录：服务端登出（尽力而为）+ 清除本地会话，便于重新登录。
+        用于"已在别处登录导致本地会话来失效"时手动重置登录状态。"""
+        if not messagebox.askyesno(
+                "断开登录",
+                "确认断开当前登录？\n\n断开后将清除本地会话，需重新点「登录」才能执行任务。",
+                icon="warning", default="no"):
+            return
+        self._log("正在断开登录...")
 
-        # 顶部说明
-        head = ctk.CTkFrame(tab, fg_color="transparent")
-        head.pack(fill="x", padx=16, pady=(12, 0))
-        ctk.CTkLabel(head, text="多账号并行制函", font=self.fh,
+        def _run():
+            from core import api, session
+            try:
+                api.logout()  # 尽力而为的服务端登出（失败忽略）
+            except Exception:
+                pass
+            session.clear_session()
+            self.ui_queue.put((self._refresh_session, ()))  # 回主线程刷新顶栏状态
+            self._log("已断开登录（本地会话已清除），请点「登录」重新登录", status="ok")
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    # ---------- 打开网站（用已保存登录态） ----------
+    def on_open_site(self):
+        """用已保存的会话主动打开平台网站，便于查看实际情况（无需重新登录）。"""
+        self._log("正在打开平台网站（使用已保存登录态）...")
+        threading.Thread(target=self._open_site_worker, daemon=True).start()
+
+    def _open_site_worker(self):
+        from core import browser, config
+        try:
+            from core import api
+            api.ensure_token(log=lambda m: self._log(f"[打开网站] {m}"))  # 先续期，保证登录态有效
+        except Exception as e:
+            self._log(f"[打开网站] 会话不可用（{e}），将以未登录状态打开", status="warn")
+        try:
+            with browser.open_browser(headless=False, use_saved_session=True) as (page, ctx):
+                browser.goto(page, config.SITE, wait=2)
+                self._log("[打开网站] 浏览器已打开，可直接查看；查看完毕后关闭该窗口即可", status="ok")
+                deadline = time.time() + 3600  # 最长保留 1 小时
+                while time.time() < deadline and not page.is_closed():
+                    time.sleep(1)
+        except Exception as e:
+            self._log(f"[打开网站] 打开失败：{type(e).__name__}: {e}", status="err")
+
+    # ---------- 函证状态（独立标签页） ----------
+    def _build_status_tab(self):
+        tab = self.tabview.tab("函证状态")
+        body = ctk.CTkFrame(tab, fg_color="transparent")
+        body.pack(fill="x", padx=16, pady=16)
+        handler = "on_status_refresh"
+
+        ctk.CTkLabel(body, text="函证状态管理", font=self.fh,
                      text_color=TEXT, anchor="w").pack(anchor="w")
-        ctk.CTkLabel(head,
-                     text="添加多个账号，每个账号独立登录会话并绑定自己的模板；在账号行下拉框选择功能，点「一键运行」并行执行。",
-                     font=self.fs, text_color=SUB, anchor="w",
-                     wraplength=780).pack(anchor="w", pady=(2, 0))
+        ctk.CTkLabel(body,
+                     text="按平台「函证管理」筛选条件关联函证状态。每次刷新另存新文件"
+                          "output/函证状态/函证状态_年月日_序号.xlsx，不覆盖已有结果；"
+                          "不填筛选=全量刷新，填了筛选=只更新命中的行。",
+                     font=self.fs, text_color=SUB, justify="left", anchor="w",
+                     wraplength=780).pack(anchor="w", pady=(4, 0))
 
-        # 账号列表（可滚动）
-        self.multi_account_frame = ctk.CTkScrollableFrame(
-            tab, fg_color=SURF, corner_radius=8,
-            border_width=1, border_color=BORDER)
-        self.multi_account_frame.pack(fill="both", expand=True, padx=16, pady=(8, 0))
+        # 六个筛选条件（对应平台函证管理上方筛选项，留空＝不限制）
+        ctk.CTkLabel(body, text="筛选条件（可留空）：", font=self.fs,
+                     text_color=SUB, anchor="w").pack(anchor="w", pady=(12, 4))
+        self.status_filter_entries = {}
+        fields = [("函证编号", "upstreamEventSerialNo"), ("项目名称", "projectName"),
+                  ("银行名称", "bankName"), ("公司名称", "enterpriseName"),
+                  ("提交人", "applicationorName"), ("状态", "statusName")]
+        grid = ctk.CTkFrame(body, fg_color="transparent")
+        grid.pack(anchor="w")
+        for i, (label, key) in enumerate(fields):
+            cell = ctk.CTkFrame(grid, fg_color="transparent")
+            cell.grid(row=i // 3, column=i % 3, padx=(0, 12), pady=4, sticky="w")
+            ctk.CTkLabel(cell, text=label, font=self.fxs, text_color=SUB,
+                         anchor="w").pack(anchor="w")
+            e = ctk.CTkEntry(cell, width=200, height=28, font=self.fs, fg_color=INPUT,
+                             border_color=BORDER, corner_radius=6, text_color=TEXT,
+                             placeholder_text="可选")
+            e.pack()
+            self.status_filter_entries[key] = e
 
-        # 添加账号区
-        addf = ctk.CTkFrame(tab, fg_color="transparent")
-        addf.pack(fill="x", padx=16, pady=(8, 0))
-        ctk.CTkLabel(addf, text="账号名：", font=self.fs,
-                     text_color=TEXT).pack(side="left")
-        self.multi_name_entry = ctk.CTkEntry(
-            addf, width=200, height=30, font=self.fb, fg_color=INPUT,
-            border_color=BORDER, corner_radius=6, text_color=TEXT,
-            placeholder_text="如：账号A")
-        self.multi_name_entry.pack(side="left", padx=(0, 8))
-        self._button(addf, "添加账号", self.on_add_account,
+        # 刷新按钮
+        btnrow = ctk.CTkFrame(body, fg_color="transparent")
+        btnrow.pack(anchor="w", pady=(12, 0))
+        self.run_buttons[handler] = self._button(
+            btnrow, "刷新状态", command=lambda h=handler: getattr(self, h)(), kind="primary")
+        self.run_buttons[handler].pack(side="left")
+        ctk.CTkLabel(btnrow, text="  输出：output/函证状态/函证状态_日期_序号.xlsx（不覆盖）",
+                     font=self.fxs, text_color=SUB).pack(side="left")
+
+    # ---------- 打开模板文件夹 ----------
+    def _build_open_folder_row(self, tab):
+        row = ctk.CTkFrame(tab, fg_color="transparent")
+        row.pack(fill="x", padx=16, pady=(0, 12))
+        # 刷新模板列表按钮：向 templates/ 文件夹新增/删除模板后，无需重启即可刷新下拉框
+        self._button(row, "↻", self._refresh_template_menus,
+                     kind="secondary", width=34).pack(side="right", padx=(6, 0))
+        self._button(row, "打开模板文件夹", self.on_open_template_folder,
+                     kind="secondary").pack(side="right")
+
+    # ---------- 函证解密标签页（内置国密批量自动化解密） ----------
+    def _build_encdec_tab(self):
+        tab = self.tabview.tab("函证解密")
+        body = ctk.CTkFrame(tab, fg_color="transparent")
+        body.pack(fill="x", padx=16, pady=16)
+
+        ctk.CTkLabel(body, text="函证解密", font=self.fh,
+                     text_color=TEXT, anchor="w").pack(anchor="w")
+        ctk.CTkLabel(body,
+                     text="内置国密（SM2/SM4/SM3）解密引擎，批量自动化解密平台加密包。",
+                     font=self.fs, text_color=SUB, justify="left", anchor="w",
+                     wraplength=760).pack(anchor="w", pady=(4, 0))
+
+        # 批量自动化解密（唯一功能区块）
+        self._build_encdec_batch(body)
+
+    def _build_encdec_batch(self, body):
+        """批量自动化解密区块。"""
+        ctk.CTkLabel(body, text="批量自动化解密", font=self.fb,
+                     text_color=TEXT, anchor="w").pack(anchor="w")
+        ctk.CTkLabel(body,
+                     text="选择平台下载的加密包（.zip，内含 scode.txt 与加密文件），"
+                          "用本机构私钥（privateKey.pri）自动完成 SM2 解密钥 + SM4 解密文件，"
+                          "支持一次选择多个、连续解密，结果按包归档到解密产物目录。",
+                     font=self.fs, text_color=SUB, justify="left", anchor="w",
+                     wraplength=760).pack(anchor="w", pady=(4, 0))
+
+        # 已选加密包列表
+        self.encdec_zip_label = ctk.CTkLabel(body, text="待解密包：未选择",
+                                             font=self.fs, text_color=SUB, anchor="w")
+        self.encdec_zip_label.pack(anchor="w", pady=(10, 0))
+
+        row2 = ctk.CTkFrame(body, fg_color="transparent")
+        row2.pack(anchor="w", pady=(10, 0))
+        self._button(row2, "选择加密包（可多选）", self.on_encdec_select_zips,
                      kind="primary").pack(side="left")
-
-        # 执行区：一键运行
-        execf = ctk.CTkFrame(tab, fg_color=SURF, corner_radius=8,
-                             border_width=1, border_color=BORDER)
-        execf.pack(fill="x", padx=16, pady=(8, 12))
-        inner = ctk.CTkFrame(execf, fg_color="transparent")
-        inner.pack(fill="x", padx=12, pady=10)
-        self._button(inner, "一键运行", self.on_multi_run,
-                     kind="primary").pack(side="left")
-        # 手动刷新所有账号的登录状态（重读各账号 session.json）
-        self._button(inner, "刷新状态", self._refresh_multi,
+        self._button(row2, "开始批量解密", self.on_encdec_batch_run,
+                     kind="primary").pack(side="left", padx=(8, 0))
+        self._button(row2, "打开解密产物目录", self.on_encdec_open_decrypt,
                      kind="secondary").pack(side="left", padx=(8, 0))
 
-        self._refresh_multi()
+        # 私钥状态提示
+        pri_ok = config.ENCDEC_PRIKEY.exists()
+        self.encdec_prikey_label = ctk.CTkLabel(
+            body,
+            text=("私钥就绪：privateKey.pri" if pri_ok
+                  else "⚠ 未找到 privateKey.pri，批量解密不可用"),
+            font=self.fxs,
+            text_color=(SUB if pri_ok else "#B00020"),
+            anchor="w")
+        self.encdec_prikey_label.pack(anchor="w", pady=(8, 0))
 
-    def _refresh_multi(self):
-        """重建账号列表（读取 accounts 最新数据）"""
-        self.multi_func_menus = {}   # 账号名 -> 功能下拉框
-        for w in self.multi_account_frame.winfo_children():
-            w.destroy()
-        amap = accounts.load_accounts()
-        if not amap:
-            ctk.CTkLabel(self.multi_account_frame,
-                         text="暂无账号，请在下方添加账号并完成登录",
-                         font=self.fs, text_color=SUB, anchor="w").pack(fill="x", pady=8)
+        self.encdec_zips = []  # 待解密的 zip 路径列表
+
+    def on_encdec_select_zips(self):
+        """选择多个加密包（.zip）。"""
+        paths = filedialog.askopenfilenames(
+            title="选择平台下载的加密包（可多选）",
+            filetypes=[("加密包", "*.zip"), ("所有文件", "*.*")])
+        if paths:
+            self.encdec_zips = list(paths)
+            self.encdec_zip_label.configure(
+                text=f"待解密包：{len(self.encdec_zips)} 个")
+            for p in self.encdec_zips:
+                self._log(f"[批量解密] 已选择：{Path(p).name}")
+
+    def on_encdec_batch_run(self):
+        """执行批量自动化解密（后台线程）。"""
+        if not self.encdec_zips:
+            self._log("请先选择要解密的加密包", status="warn")
             return
-        from core import browser
-        for name, acc in amap.items():
-            row = ctk.CTkFrame(self.multi_account_frame, fg_color="transparent")
-            row.pack(fill="x", padx=4, pady=3)
-
-            # 登录状态点（沿用顶栏 session_dot 风格）
-            st = browser.session_status(str(accounts.account_session_file(name)))
-            if st["status"] == "valid":
-                dot, dot_color, status_text = "●", DOT_ON, "已登录"
-            elif st["status"] == "expired":
-                dot, dot_color, status_text = "○", DOT_OFF, "已过期"
-            else:
-                dot, dot_color, status_text = "○", DOT_OFF, "未登录"
-
-            ctk.CTkLabel(row, text=f"{dot} {name}", font=self.fb,
-                         text_color=TEXT).pack(side="left", padx=(0, 4))
-            ctk.CTkLabel(row, text=status_text, font=self.fxs,
-                         text_color=dot_color).pack(side="left", padx=(0, 10))
-
-            # 登录按钮：点击后才打开浏览器登录该账号
-            self._button(row, "登录",
-                         command=lambda n=name: self._login_multi_account(n),
-                         kind="primary", width=56).pack(side="left", padx=(0, 6))
-
-            # 模板绑定下拉框（发函清单/批量制函，列出模板管理里的全部模板）
-            templates = (acc.get("templates") or {}) if isinstance(acc, dict) else {}
-            all_tnames = [t["name"] for t in template_manager.list_templates()]
-            for func_key, label in MULTI_BTN_LABELS.items():
-                bound = templates.get(func_key)
-                ctk.CTkLabel(row, text=f"{label}:", font=self.fxs,
-                             text_color=SUB).pack(side="left", padx=(4, 2))
-                menu = ctk.CTkOptionMenu(
-                    row, values=all_tnames or ["（无模板）"],
-                    command=lambda v, n=name, f=func_key: self._set_multi_template(n, f, v),
-                    font=self.fxs, fg_color=INPUT, button_color=ACC,
-                    button_hover_color=ACC_H, text_color=TEXT,
-                    dropdown_fg_color=SURF, dropdown_hover_color=ACC_H,
-                    dropdown_text_color=TEXT, corner_radius=6,
-                    height=26, width=150)
-                menu.set(bound if bound in all_tnames else "（无模板）")
-                menu.pack(side="left", padx=(0, 6))
-
-            # 功能下拉框：默认智能选择（只绑 dispatch → 逐条制函，其余 → 批量制函）
-            default = (MULTI_EXEC_LABELS["dispatch"]
-                       if templates.get("dispatch") and not templates.get("batch_make")
-                       else MULTI_EXEC_LABELS["batch_make"])
-            menu = ctk.CTkOptionMenu(
-                row, values=list(MULTI_EXEC_LABELS.values()),
-                font=self.fb, fg_color=INPUT, button_color=ACC,
-                button_hover_color=ACC_H, text_color=TEXT,
-                dropdown_fg_color=SURF, dropdown_hover_color=ACC_H,
-                dropdown_text_color=TEXT, corner_radius=6,
-                height=30, width=110)
-            menu.set(default)
-            menu.pack(side="left", padx=(6, 2))
-            self.multi_func_menus[name] = menu
-
-            self._button(row, "删除",
-                         command=lambda n=name: self._remove_multi_account(n),
-                         kind="secondary", width=48).pack(side="left")
-
-    def on_add_account(self):
-        name = self.multi_name_entry.get().strip()
-        if not name:
-            self._log("请输入账号显示名", status="warn")
+        if not config.ENCDEC_PRIKEY.exists():
+            self._log("未找到 privateKey.pri，无法解密。请确认私钥文件已随程序部署",
+                      status="err")
+            messagebox.showerror("缺少私钥", f"未找到私钥文件：\n{config.ENCDEC_PRIKEY}")
             return
-        if name in accounts.account_names():
-            self._log(f"账号 [{name}] 已存在", status="warn")
-            return
-        accounts.add_account(name)
-        self._log(f"已添加账号 [{name}]，请点击该行「登录」按钮完成登录")
-        self.multi_name_entry.delete(0, "end")
-        self._refresh_multi()
 
-    def _login_multi_account(self, name):
-        """账号行「登录」按钮：后台线程打开浏览器登录该账号"""
-        threading.Thread(target=self._login_account_worker,
-                         args=(name,), daemon=True).start()
+        zips = list(self.encdec_zips)
+        self._log(f"[批量解密] 开始解密 {len(zips)} 个加密包...")
 
-    def _login_account_worker(self, name):
-        """账号独立登录：轮询检测 token，成功后把会话保存到该账号的会话文件"""
-        from core import browser
+        def _run():
+            from core import encdec
+            ok = fail = 0
+            for i, zp in enumerate(zips, 1):
+                r = encdec.decrypt_package(zp)
+                if r["ok"]:
+                    ok += 1
+                    self._log(f"[批量解密] ({i}/{len(zips)}) {r['zip']} 成功 → {r['out_dir']}",
+                              status="ok")
+                else:
+                    fail += 1
+                    self._log(f"[批量解密] ({i}/{len(zips)}) {r['zip']} 失败：{r['error']}",
+                              status="err")
+            self._log(f"[批量解密] 完成：成功 {ok} 个，失败 {fail} 个",
+                      status="ok" if fail == 0 else "warn")
+            self.encdec_zips = []
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def on_encdec_open_decrypt(self):
         try:
-            self._log(f"[{name}] 准备打开浏览器")
-            with browser.open_browser(storage_state=None, use_saved_session=False) as (page, ctx):
-                browser.goto(page, config.LOGIN_URL, wait=3)
-                self._log(f"[{name}] 请在浏览器中登录，登录成功后自动保存会话")
-                deadline = time.time() + 600
-                while time.time() < deadline:
-                    logged = False
-                    try:
-                        info = page.evaluate(
-                            "() => ({href: location.href, "
-                            "token: (localStorage.getItem('token')||'')})")
-                        href = info.get("href", "")
-                        token = info.get("token", "")
-                        logged = bool(token) and "#/login" not in href
-                    except Exception:
-                        time.sleep(2)
-                        continue
-                    if logged:
-                        self._log(f"[{name}] 检测到登录，正在保存会话")
-                        try:
-                            ctx.storage_state(
-                                path=str(accounts.account_session_file(name)))
-                            self._log(f"[{name}] 会话已保存")
-                        except Exception:
-                            self._log(f"[{name}] 会话保存失败，请重新登录", status="err")
-                        self.ui_queue.put((self._refresh_multi, ()))
-                        return
-                    time.sleep(2)
-                self._log(f"[{name}] 登录等待超时，10 分钟未检测到登录", status="err")
+            import os
+            config.ENCDEC_DECRYPT_DIR.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(config.ENCDEC_DECRYPT_DIR))
         except Exception as e:
-            self._log(f"[{name}] 登录出错，{type(e).__name__}，{e}", status="err")
-
-    def _set_multi_template(self, name, func_key, template_name):
-        """账号行模板下拉框选择：绑定模板管理里的模板名"""
-        if not template_name or template_name == "（无模板）":
-            accounts.set_template(name, func_key, None)
-            self._log(f"[{name}] 已解除{MULTI_BTN_LABELS[func_key]}模板绑定")
-        else:
-            accounts.set_template(name, func_key, template_name)
-            self._log(f"[{name}] 已绑定{MULTI_BTN_LABELS[func_key]}模板：{template_name}")
-
-    def _remove_multi_account(self, name):
-        accounts.remove_account(name)
-        self._log(f"已删除账号 [{name}]")
-        self._refresh_multi()
-
-    # ---------- 模板管理 ----------
-    def _build_template_tab(self):
-        tab = self.tabview.tab("模板管理")
-        body = ctk.CTkFrame(tab, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=16, pady=12)
-
-        # 添加模板（自动识别类型，不分类）
-        top = ctk.CTkFrame(body, fg_color="transparent")
-        top.pack(fill="x")
-        self._button(top, "添加模板", self._tm_add, kind="primary").pack(side="left")
-
-        # 模板列表（所有类型放一起）
-        self.tm_list_frame = ctk.CTkScrollableFrame(
-            body, fg_color=SURF, corner_radius=8,
-            border_width=1, border_color=BORDER)
-        self.tm_list_frame.pack(fill="x", pady=(10, 0))
-
-        # 开户行识别区
-        ctk.CTkLabel(body,
-                     text="开户行全称识别：粘贴开户行全称（每行一个）→ 识别 → 写入模板「银行名称/开户行名称」列",
-                     font=self.fs, text_color=SUB, anchor="w",
-                     wraplength=780).pack(anchor="w", pady=(12, 4))
-        self.tm_bank_text = ctk.CTkTextbox(body, height=80, fg_color=INPUT,
-                                           border_color=BORDER, corner_radius=6,
-                                           text_color=TEXT, font=self.fs)
-        self.tm_bank_text.pack(fill="x")
-        self._button(body, "识别", self._tm_parse, kind="primary").pack(anchor="w", pady=(6, 0))
-        self.tm_preview = ctk.CTkTextbox(body, height=100, fg_color=INPUT,
-                                         border_color=BORDER, corner_radius=6,
-                                         text_color=TEXT, font=self.fs)
-        self.tm_preview.pack(fill="x", pady=(6, 0))
-
-        # 写入目标模板
-        wrow = ctk.CTkFrame(body, fg_color="transparent")
-        wrow.pack(anchor="w", pady=(8, 0))
-        ctk.CTkLabel(wrow, text="写入目标模板：", font=self.fs,
-                     text_color=TEXT).pack(side="left")
-        self.tm_write_menu = ctk.CTkOptionMenu(
-            wrow, values=["（无模板）"],
-            font=self.fb, fg_color=INPUT, button_color=ACC,
-            button_hover_color=ACC_H, text_color=TEXT,
-            dropdown_fg_color=SURF, dropdown_hover_color=ACC_H,
-            dropdown_text_color=TEXT, corner_radius=6, height=30, width=220)
-        self.tm_write_menu.set("（无模板）")
-        self.tm_write_menu.pack(side="left", padx=(0, 12))
-        self._button(wrow, "写入模板", self._tm_write, kind="primary").pack(side="left")
-
-        self._tm_refresh_list()
-
-    def _tm_refresh_list(self):
-        """刷新模板列表 + 写入目标下拉框（所有类型放一起）"""
-        for w in self.tm_list_frame.winfo_children():
-            w.destroy()
-        tpls = template_manager.list_templates()
-        if not tpls:
-            ctk.CTkLabel(self.tm_list_frame, text="暂无模板，点「添加模板」从本地 Excel 添加",
-                         font=self.fs, text_color=SUB, anchor="w").pack(fill="x", pady=6)
-        else:
-            for t in tpls:
-                row = ctk.CTkFrame(self.tm_list_frame, fg_color="transparent")
-                row.pack(fill="x", padx=4, pady=2)
-                ctk.CTkLabel(row, text=t["name"], font=self.fb,
-                             text_color=TEXT).pack(side="left")
-                type_label = {"dispatch": "发函清单", "batch_make": "批量制函",
-                              "batch_download": "公司清单"}.get(t.get("type", ""), "")
-                if type_label:
-                    ctk.CTkLabel(row, text=f"[{type_label}]", font=self.fxs,
-                                 text_color=SUB).pack(side="left", padx=(8, 0))
-                ctk.CTkLabel(row, text=f"（{t.get('created_at', '')[:10]}）",
-                             font=self.fxs, text_color=SUB).pack(side="left", padx=(8, 0))
-                self._button(row, "删除",
-                             command=lambda n=t["name"]: self._tm_remove(n),
-                             kind="secondary", width=48).pack(side="right")
-        # 写入目标下拉框（所有模板）
-        names = [t["name"] for t in tpls]
-        self.tm_write_menu.configure(values=names or ["（无模板）"])
-        cur = self.tm_write_menu.get()
-        if cur not in names:
-            self.tm_write_menu.set("（无模板）")
-
-    def _tm_add(self):
-        """添加模板：选择本地 Excel → 自动识别类型 → 复制到模板目录并注册"""
-        p = filedialog.askopenfilename(
-            title="选择模板文件（自动识别类型）",
-            initialdir=str(config.TEMPLATES_DIR),
-            filetypes=[("Excel", "*.xlsx")])
-        if not p:
-            return
-        name = Path(p).stem
-        try:
-            ttype = template_manager.detect_template_type(p)
-            final_name = template_manager.add_template(name, ttype, p)
-            type_label = {"dispatch": "发函清单", "batch_make": "批量制函",
-                          "batch_download": "公司清单"}.get(ttype, ttype)
-            self._log(f"添加成功：模板 [{final_name}]（类型：{type_label}）", status="ok")
-        except Exception as e:
-            self._log(f"添加失败：{e}", status="err")
-            return
-        self._tm_refresh_list()
-        self._refresh_template_menus()
-        self._refresh_multi()
-
-    def _tm_remove(self, name):
-        if template_manager.remove_template(name):
-            self._log(f"已删除模板 [{name}]")
-        self._tm_refresh_list()
-        self._refresh_template_menus()
-        self._refresh_multi()
-
-    def _tm_parse(self):
-        """解析文本框内容 → 预览拆分结果"""
-        text = self.tm_bank_text.get("1.0", "end")
-        rows = template_manager.parse_bank_lines(text)
-        if not rows:
-            self._log("请先粘贴开户行全称（每行一个）", status="warn")
-            return
-        self._tm_parsed_rows = rows
-        lines = [f"{r['原始']}  →  银行名称={r['银行名称']} | 开户行名称={r['开户行名称']}"
-                 for r in rows]
-        self.tm_preview.configure(state="normal")
-        self.tm_preview.delete("1.0", "end")
-        self.tm_preview.insert("end", "\n".join(lines))
-        self.tm_preview.configure(state="disabled")
-        self._log(f"已识别 {len(rows)} 条开户行全称")
-
-    def _tm_write(self):
-        """把识别结果写入当前选中的写入目标模板（追加行，不覆盖已有数据）"""
-        rows = getattr(self, "_tm_parsed_rows", None)
-        if not rows:
-            self._log("写入失败：请先点「识别」生成识别结果", status="err")
-            return
-        name = self.tm_write_menu.get()
-        if not name or name == "（无模板）":
-            self._log("写入失败：请先选择写入目标模板", status="err")
-            return
-        p = template_manager.get_path(name)
-        if p is None:
-            self._log(f"写入失败：模板 [{name}] 文件不存在", status="err")
-            return
-        try:
-            n, start = template_manager.write_bank_names(p, rows)
-            self._log(f"写入成功：已向模板 [{name}] 追加 {n} 行（从第 {start} 行开始）",
-                      status="ok")
-        except Exception as e:
-            self._log(f"写入失败：{e}", status="err")
-
-    def _acct_callbacks(self, name):
-        """为账号包装进度/完成回调，日志带账号前缀"""
-        prefix = f"[{name}] "
-
-        def prog(i, total, r):
-            self._progress(i, total, r, prefix=prefix)
-
-        def done(ok, result):
-            self._done(ok, result, prefix=prefix)
-
-        return prog, done
-
-    def on_multi_run(self):
-        """一键运行：遍历账号，按各账号下拉框选择的功能并行执行"""
-        names = accounts.account_names()
-        if not names:
-            self._log("暂无账号，请先添加账号", status="warn")
-            return
-        from core import browser
-        started = 0
-        for name in names:
-            menu = self.multi_func_menus.get(name)
-            if menu is None:
-                continue
-            func_name = menu.get()
-            func_key = MULTI_EXEC_KEYS[func_name]
-            acc = accounts.get_account(name)
-            if not acc:
-                continue
-            template = (acc.get("templates") or {}).get(func_key)
-            if not template:
-                self._log(f"[{name}] 未绑定{MULTI_BTN_LABELS[func_key]}模板，跳过",
-                          status="warn")
-                continue
-            template_path = template_manager.get_path(template)
-            if template_path is None:
-                self._log(f"[{name}] 模板 [{template}] 文件不存在，请到「模板管理」重新添加，跳过",
-                          status="warn")
-                continue
-            st = browser.session_status(str(accounts.account_session_file(name)))
-            if st["status"] != "valid":
-                reason = "未登录" if st["status"] == "missing" else "会话过期"
-                self._log(f"[{name}] {reason}，跳过", status="warn")
-                continue
-            self._log(f"[{name}] 开始{func_name}")
-            prog, done = self._acct_callbacks(name)
-            Worker(func_key, {"excel": str(template_path), "account": name},
-                   prog, done, account=name).start()
-            started += 1
-        if started == 0:
-            self._log("没有可启动的账号（检查会话与模板绑定）", status="warn")
-        else:
-            self._log(f"共启动 {started} 个账号并行执行")
+            self._log(f"打开解密产物目录失败：{e}", status="err")
 
 
 def main():

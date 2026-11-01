@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Auto Bank-Confirmation 入口
+"""雁字云函 入口
 设计文档: docs/ARCHITECTURE.md 板块一（入口与启动）
 职责: DPI 声明(必须在建窗前) + 启动 GUI。修改入口逻辑见该文档。
 """
@@ -27,7 +27,32 @@ def _set_dpi_aware():
 
 _set_dpi_aware()
 
-from gui.app import main
+
+def _report_startup_error(log_path, exc_text):
+    """把启动期异常写入日志 + 弹窗（pythonw 无控制台，必须弹窗才能被看见）。"""
+    try:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("\n" + "=" * 60 + "\n")
+            f.write(exc_text)
+    except Exception:
+        pass
+    try:
+        ctypes.windll.user32.MessageBoxW(
+            0, f"程序启动失败，详情已写入：\n{log_path}",
+            "雁字云函 - 启动错误", 0x10)  # 0x10 = 错误图标
+    except Exception:
+        pass
+
 
 if __name__ == "__main__":
-    main()
+    import traceback
+    from pathlib import Path
+    log_path = Path(__file__).resolve().parent / "启动错误.log"
+    try:
+        from gui.app import main
+        main()
+    except SystemExit:
+        raise
+    except BaseException:
+        _report_startup_error(log_path, traceback.format_exc())
+        raise

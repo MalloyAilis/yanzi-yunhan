@@ -11,6 +11,17 @@ def has_session() -> bool:
     return config.SESSION_FILE.exists() and config.SESSION_FILE.stat().st_size > 0
 
 
+def clear_session(session_file=None) -> bool:
+    """断开登录：删除会话文件（含 token）。session_file 缺省用默认 session.json。"""
+    path = Path(session_file) if session_file else config.SESSION_FILE
+    try:
+        if path.exists():
+            path.unlink()
+        return True
+    except Exception:
+        return False
+
+
 def save_manual_token(token: str):
     config.TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
     config.TOKEN_FILE.write_text(token.strip(), encoding="utf-8")

@@ -1,11 +1,32 @@
+# 备份（本地快照）
+_backup/
+
+# 解密私钥（绝不上传，敏感）
+privateKey.pri
+解密文件/
+
+# 开发/调试脚本目录
+_dev/
+probe/
+tests/
+
 # 敏感数据（含登录 token，绝不提交）
 data/session.json
 data/token.txt
 data/*.log
 data/*.json
+data/*.json.bak*
+data/*.jsonl
 data/*.png
 data/recon/
 data/snaps/
+
+# 函证压缩包/截图（业务数据，不提交）
+docs/*.zip
+docs/ppt_shots/
+
+# WorkBuddy 项目数据
+.workbuddy/
 
 # Python
 .venv/
