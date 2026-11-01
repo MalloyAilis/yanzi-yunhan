@@ -240,7 +240,7 @@ else:
 | `write_result(path, headers, rows)` | 通用结果写表（发函结果/回函情况/批量制函结果/银行信息） |
 | `mark_failed_rows(path, failed_values, ...)` | 按「银行账号」把失败行**整行标红**，非失败行清除红字；**直接改原模板**（制函后自动调用） |
 
-**注意**：`EXAMPLE_ROW` 和 `DISPATCH_FIELD_NOTES` 是**示例业务数据**——分发前需确认不含真实敏感信息（当前示例行为虚构的"示例项目…"项目）。
+**注意**：`EXAMPLE_ROW` 和 `DISPATCH_FIELD_NOTES` 是**示例业务数据**——分发前需确认不含真实敏感信息（当前示例行为虚构的"示例项目"）。
 
 ---
 
@@ -579,12 +579,16 @@ main.py --onedir --windowed
 **六个筛选项**（对应平台函证管理上方筛选，留空＝不限制）：
 | 筛选项 | 生效方式 |
 |---|---|
-| 函证编号 / 公司名称(`enterpriseName`) / 提交人(`applicationorName`) | 服务端（列表接口参数） |
-| 项目名称 / 银行名称 / 状态 | 客户端包含匹配（状态支持名称或编码） |
+| 函证编号 / 公司名称(`enterpriseName`) / 提交人(`applicationorName`) | 服务端（列表接口参数；列表响应**不返回**提交人、企业返回打码名，客户端比对会失效，故必须走服务端） |
+| 项目名称 / 银行名称 / 状态 | 客户端包含匹配（状态支持名称或编码；界面「状态」为下拉选择枚举） |
 
 **增量同步**：平台新增→追加；字段有变化→更新；无变化→跳过（保留「最后更新」）；平台已删除→同步移除。
 
-**字段映射**：函证编号 `upstreamEventSerialNo`、状态 `confirmationSysStatusName`、提交人 `applicationorName`、提交时间 `applicationTime`、回函时间 `feelbackTime`、制作时间 `createTime`、审核时间 `auditTime`。
+**字段映射**（对齐列表接口 `/confirm/office/list` 实际返回字段，抓包核实）：
+- 函证编号 `upstreamEventSerialNo`、状态 `confirmationSysStatusName`、制作时间 `createTime`、
+  模板格式 `templateTypeName`、社会信用代码 `socialCreditCode`、渠道 `channelCnName`。
+- ⚠️ 列表接口**不返回**「提交人/提交时间/回函时间/审核时间」（这些只在详情/流转接口），
+  故导出的状态列不再包含它们，避免恒空列误导。
 
 **性能**：全量刷新逐条调详情（约 0.23s/条，~290 条 ≈ 66s）；用筛选可大幅提速。
 

@@ -705,10 +705,6 @@ class App:
         Worker("batch_make", {"excel": str(p), "mode": mode},
                self._progress, self._done).start()
 
-    def on_query(self):
-        self._log("开始查询回函情况")
-        Worker("query", {}, self._progress, self._done).start()
-
     def on_batch_download(self):
         p = self._selected_template_path("on_batch_download")
         if not p:
@@ -723,10 +719,6 @@ class App:
                   f"按公司清单筛选；状态固定为「待验收」）")
         Worker("batch_download", {"excel": str(p), "mode": mode},
                self._progress, self._done).start()
-
-    def on_scrape(self):
-        self._log("开始抓取银行信息")
-        Worker("scrape", {}, self._progress, self._done).start()
 
     # ---------- 测试模式（开关：打开→期间制作函证编号被记录；关闭→按编号精确删除） ----------
     @staticmethod
@@ -865,9 +857,14 @@ class App:
 
     # ---------- 函证状态管理 ----------
     def on_status_refresh(self):
-        filters = {k: e.get().strip()
-                   for k, e in getattr(self, "status_filter_entries", {}).items()
-                   if e.get().strip()}
+        filters = {}
+        for k, e in getattr(self, "status_filter_entries", {}).items():
+            v = e.get().strip()
+            # 「状态」下拉默认「不限」视为空，不参与筛选
+            if k == "statusName" and v == config.STATUS_ANY:
+                continue
+            if v:
+                filters[k] = v
         if filters:
             self._log(f"筛选条件：{filters}")
         self._log("开始刷新函证状态（按平台筛选项拉取，输出到 output/函证状态/，不覆盖模板）")
@@ -1050,6 +1047,8 @@ class App:
         ctk.CTkLabel(body, text="筛选条件（可留空）：", font=self.fs,
                      text_color=SUB, anchor="w").pack(anchor="w", pady=(12, 4))
         self.status_filter_entries = {}
+        # 「状态」用下拉框（平台状态是有限枚举，手打容易打错匹配不上）；
+        # 其余字段用文本框。key 与 status_manager.refresh 的 filters 约定一致。
         fields = [("函证编号", "upstreamEventSerialNo"), ("项目名称", "projectName"),
                   ("银行名称", "bankName"), ("公司名称", "enterpriseName"),
                   ("提交人", "applicationorName"), ("状态", "statusName")]
@@ -1060,9 +1059,20 @@ class App:
             cell.grid(row=i // 3, column=i % 3, padx=(0, 12), pady=4, sticky="w")
             ctk.CTkLabel(cell, text=label, font=self.fxs, text_color=SUB,
                          anchor="w").pack(anchor="w")
-            e = ctk.CTkEntry(cell, width=200, height=28, font=self.fs, fg_color=INPUT,
-                             border_color=BORDER, corner_radius=6, text_color=TEXT,
-                             placeholder_text="可选")
+            if key == "statusName":
+                # 状态下拉：默认「不限」，选中具体状态才作为筛选
+                status_values = [config.STATUS_ANY] + list(config.CONFIRM_STATUSES)
+                e = ctk.CTkOptionMenu(
+                    cell, values=status_values, width=200, height=28,
+                    font=self.fs, fg_color=INPUT, button_color=ACC,
+                    button_hover_color=ACC_H, text_color=TEXT,
+                    dropdown_fg_color=SURF, dropdown_hover_color=ACC_H,
+                    dropdown_text_color=TEXT, corner_radius=6)
+                e.set(config.STATUS_ANY)
+            else:
+                e = ctk.CTkEntry(cell, width=200, height=28, font=self.fs, fg_color=INPUT,
+                                 border_color=BORDER, corner_radius=6, text_color=TEXT,
+                                 placeholder_text="可选")
             e.pack()
             self.status_filter_entries[key] = e
 

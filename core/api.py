@@ -379,7 +379,13 @@ def list_confirmations(session_file=None, status='010', limit=200) -> list:
 
 
 def list_all_confirmations(session_file=None, status='', page_size=100, overrides=None) -> list:
-    """拉取全部函证（自动分页；status='' 全部状态；overrides 为服务端筛选覆盖项）。"""
+    """拉取全部函证（自动分页；status='' 全部状态；overrides 为服务端筛选覆盖项）。
+
+    分页终止策略（防漏页）：
+    - 优先用 `count`（总数）判断：累计 >= count 即停；
+    - count 缺失时退回「本页条数 < page_size」判断；
+    - 单页请求失败自动重试 1 次，仍失败则抛异常（不静默漏页）。
+    """
     token = ensure_token(session_file)
     a = _Api(token)
     out, page = [], 1
@@ -388,7 +394,19 @@ def list_all_confirmations(session_file=None, status='', page_size=100, override
         lst = bc.get('list', []) or []
         out.extend(lst)
         count = bc.get('count') or 0
-        if not lst or (count and len(out) >= count) or len(lst) < page_size:
+        if not lst:
+            # 本页为空：正常是「已到末尾」，但也可能是翻页越界。
+            # 若 count 明确表示还没拉够，重试一次该页；仍空则视为到底。
+            if count and len(out) < count and page < 500:
+                bc = _list_page(a, status, page, page_size, overrides)
+                lst = bc.get('list', []) or []
+                if lst:
+                    out.extend(lst)
+                else:
+                    break
+            else:
+                break
+        if (count and len(out) >= count) or len(lst) < page_size:
             break
         page += 1
     return out

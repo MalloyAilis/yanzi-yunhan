@@ -7,7 +7,7 @@
      绝不直接改控件。
 """
 import threading
-from core import (accounts, browser, dispatcher, query, downloader, scraper,
+from core import (accounts, browser, dispatcher, downloader,
                   excel_io, api, status_manager)
 
 
@@ -113,10 +113,6 @@ class Worker(threading.Thread):
                     status_manager.record_results(result, rows)
                 except Exception:
                     pass
-            elif self.task == "query":
-                _check_session(session_file)
-                with self._open_browser() as (page, ctx):
-                    result = query.query_to_excel(page)
             elif self.task == "batch_download":
                 companies = excel_io.read_company_list(self.params["excel"])
                 if not companies:
@@ -147,18 +143,6 @@ class Worker(threading.Thread):
                     with self._open_browser() as (page, ctx):
                         result = downloader.batch_download_by_company(
                             page, companies, progress=self.on_progress)
-            elif self.task == "scrape":
-                # 优先 API 抓取（快）；失败回退浏览器 DOM 抓取
-                try:
-                    result = scraper.scrape_bank_info_api(
-                        session_file=session_file,
-                        progress=self.on_progress,
-                        log=lambda m: self.on_progress(0, 0, m))
-                except Exception as e:
-                    self.on_progress(0, 0, f'API 抓取失败（{e}），回退浏览器抓取...')
-                    _check_session(session_file)
-                    with self._open_browser() as (page, ctx):
-                        result = scraper.scrape_bank_info(page)
             elif self.task == "status_refresh":
                 # 函证状态管理：按筛选拉平台函证 → 用编号关联制作时模板参数 → 增量同步输出
                 result = status_manager.refresh(
