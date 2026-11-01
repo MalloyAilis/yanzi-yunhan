@@ -19,7 +19,7 @@ else:
 
 # ---- 应用元信息（用于版本管理 / 打包 / 更新检查）----
 APP_NAME = "雁字云函"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.6"
 
 # ---- 用户设置持久化（自定义数据根目录）----
 # settings.json 固定放在 Windows 用户目录 %LOCALAPPDATA%\雁字云函\ 下（总是可写，
