@@ -122,10 +122,31 @@ class Worker(threading.Thread):
                 if not companies:
                     raise RuntimeError("未读取到公司清单，"
                                        "请使用公司清单模板（templates/公司清单模板.xlsx）")
-                _check_session(session_file)
-                with self._open_browser() as (page, ctx):
-                    result = downloader.batch_download_by_company(page, companies,
-                                                                  progress=self.on_progress)
+                mode = self.params.get("mode", "api")
+                if mode == "api":
+                    # API 直连（快）：列表接口归类 + batchDownLoad 下载 ZIP
+                    try:
+                        result = downloader.batch_download_by_company_api(
+                            companies, progress=self.on_progress, session_file=session_file)
+                    except api.ApiError as e:
+                        self.on_progress(0, 0, f'API 直连失败（{e}），自动回退「浏览器模拟」...')
+                        _check_session(session_file)
+                        with self._open_browser() as (page, ctx):
+                            result = downloader.batch_download_by_company(
+                                page, companies, progress=self.on_progress)
+                    except Exception as e:
+                        # 其它异常（token 失效等）也回退浏览器模拟，避免下载中断
+                        self.on_progress(0, 0, f'API 直连异常（{e}），自动回退「浏览器模拟」...')
+                        _check_session(session_file)
+                        with self._open_browser() as (page, ctx):
+                            result = downloader.batch_download_by_company(
+                                page, companies, progress=self.on_progress)
+                else:
+                    # 浏览器模拟（回退）：DOM 自动化
+                    _check_session(session_file)
+                    with self._open_browser() as (page, ctx):
+                        result = downloader.batch_download_by_company(
+                            page, companies, progress=self.on_progress)
             elif self.task == "scrape":
                 # 优先 API 抓取（快）；失败回退浏览器 DOM 抓取
                 try:

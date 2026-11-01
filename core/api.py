@@ -10,6 +10,7 @@ import json
 import time
 import random
 import urllib.request
+import urllib.error
 import urllib.parse
 from datetime import datetime
 from pathlib import Path
@@ -650,6 +651,68 @@ def batch_make(rows, common, session_file=None, progress=None, log=None) -> list
         sample = next((r.get('失败原因') for r in results if r.get('失败原因')), '未知')
         raise ApiError(f'全部未写入成功（整批与逐条均失败，样例原因：{sample}）')
     return results
+
+
+# --------------------------------------------------------------------------
+# 批量下载（API 直连，替代 DOM 模拟点击）
+# --------------------------------------------------------------------------
+# 状态名 → 状态码（从列表接口 confirmationSysStatus/confirmationSysStatusName 实测得到）。
+# 「待验收」才是「操作」列带下载入口、可批量下载回函附件的状态；「验收超期」等不可下载。
+STATUS_NAME_TO_CODE = {
+    "待提交(事务所)": "010", "待审核(事务所)": "020", "待授权": "101",
+    "待处理": "105", "待提交(银行)": "110", "待审核(银行)": "120",
+    "待验收": "012", "验收通过": "013", "验收不通过": "014",
+    "待参数校验": "100", "验收超期": "0122", "平台校验不通过": "1001",
+    "转发失败": "0002", "参数校验不通过": "1001", "已撤销": "1010",
+    "已退回": "1010", "授权超期": "1012", "授权不通过": "1002", "制函失败": "1051",
+}
+# 可下载回函附件的状态码（「待验收」）。其余状态调用 batchDownLoad 会被平台拒绝。
+DOWNLOADABLE_STATUS_CODES = ["012"]
+
+
+def status_codes_for(status_names) -> list[str]:
+    """把状态名列表（config.DOWNLOAD_STATUSES）转成状态码列表；未知名保留原名（可能已是码）。"""
+    return [STATUS_NAME_TO_CODE.get(n, n) for n in (status_names or [])]
+
+
+def download_confirmations_zip(serials, session_file=None, log=None) -> bytes:
+    """POST /api/v1/confirm/office/batchDownLoad 批量下载回函附件 ZIP。
+
+    serials: 函证编号（upstreamEventSerialNo）列表。
+    返回 ZIP 文件二进制（bytes）；平台拒绝时抛出 RuntimeError（带真实原因）。
+    """
+    if not serials:
+        raise ValueError("没有可下载的函证编号")
+    token = ensure_token(session_file, log)
+    body = json.dumps({"upstreamEventSerialNoList": list(serials)},
+                      ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(config.SITE + "api/v1/confirm/office/batchDownLoad",
+                                 data=body, method="POST")
+    req.add_header("Authorization", token)
+    req.add_header("Content-Type", "application/json;charset=UTF-8")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = r.read()
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            pass
+        raise RuntimeError(f"批量下载接口返回 {e.code}：{detail or e.reason}") from e
+    # 平台在拒绝时可能仍返回 200 + JSON 错误体（而非 ZIP），做一次轻量判型
+    if data[:2] == b"PK" or data[:4] == b"\x50\x4b\x03\x04":
+        return data
+    # 非 ZIP：尝试解析为 JSON 错误信息
+    try:
+        obj = json.loads(data.decode("utf-8", "replace"))
+        head = (obj or {}).get("head") or {}
+        msg = str(head.get("returnMessage") or "") or str(obj)
+        raise RuntimeError(f"平台拒绝下载：{msg}")
+    except RuntimeError:
+        raise
+    except Exception:
+        raise RuntimeError(f"下载返回非 ZIP 内容（{len(data)} 字节）")
 
 
 def default_common(a, project_id) -> dict:

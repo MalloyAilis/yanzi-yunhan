@@ -82,13 +82,6 @@ FUNCTIONS = [
                 "handler": "on_query",
             },
             {
-                "title": "批量下载（按公司归档）",
-                "desc": "按公司清单逐个筛选下载（状态固定为「待验收」），ZIP 按公司归档到 output/批量下载_日期_序号/（不覆盖）。",
-                "template": config.COMPANY_LIST_TEMPLATE,
-                "action": "开始执行",
-                "handler": "on_batch_download",
-            },
-            {
                 "title": "抓取银行信息",
                 "desc": "抓取银行信息专区数据，供制函或查询使用。",
                 "action": "开始抓取",
@@ -113,6 +106,18 @@ TEMPLATE_FUNCS = {
 
 # 批量制函方式：显示名 → Worker params["mode"]（API 直连为主，浏览器模拟为回退）
 BATCH_MODE_LABELS = {"API 直连（快）": "api", "浏览器模拟（回退）": "browser"}
+
+# 批量下载功能定义（挂在「函证解密」标签页上部，下载后自动解密）
+DOWNLOAD_FN = {
+    "title": "批量下载（自动解密）",
+    "desc": "按公司清单下载「待验收」回函附件，下载后自动调用国密解密引擎解密"
+            "（不影响下方「批量自动化解密」单独使用）。",
+    "template": config.COMPANY_LIST_TEMPLATE,
+    "mode": True,
+    "mode_label": "下载方式",
+    "action": "开始下载并解密",
+    "handler": "on_batch_download",
+}
 
 # 顶栏会话控件：左段「登录」按钮 + 右段小箭头下拉（动作菜单，选中即执行）
 # 下拉只列次要动作，「登录」由左段按钮承担，故不出现在候选中
@@ -404,8 +409,9 @@ class App:
             self.template_menus[handler].set("（无模板）")
             self.template_menus[handler].pack(side="left")
             if fn.get("mode"):
-                # 制函方式：API 直连（默认，快）/ 浏览器模拟（回退）
-                ctk.CTkLabel(row, text="制函方式：", font=self.fs,
+                # 方式切换：API 直连（默认，快）/ 浏览器模拟（回退）
+                mode_label = fn.get("mode_label", "制函方式")
+                ctk.CTkLabel(row, text=f"{mode_label}：", font=self.fs,
                              text_color=TEXT).pack(side="left", padx=(12, 0))
                 self.mode_menus[handler] = ctk.CTkOptionMenu(
                     row, values=list(BATCH_MODE_LABELS.keys()),
@@ -620,8 +626,25 @@ class App:
 
     def _done(self, ok, result, prefix=""):
         if ok:
-            # result 是任务结果（list 或 str）
-            if isinstance(result, list):
+            # result 是任务结果（list 或 dict 或 str）
+            if isinstance(result, dict):
+                # 按公司归档类任务（批量下载/解密）：{公司名: {状态, 下载数, 解密数, ...}}
+                total = len(result)
+                ok_n = sum(1 for v in result.values()
+                           if isinstance(v, dict) and v.get("状态") == "成功")
+                skip_n = sum(1 for v in result.values()
+                             if isinstance(v, dict) and v.get("状态") == "跳过")
+                fail_n = total - ok_n - skip_n
+                if fail_n:
+                    self._log(f"{prefix}任务完成，共 {total} 家，成功 {ok_n} 家，"
+                              f"跳过 {skip_n} 家，失败 {fail_n} 家", status="ok")
+                elif ok_n == 0 and skip_n:
+                    self._log(f"{prefix}任务完成，共 {total} 家，全部跳过（{skip_n} 家无新增可下载）",
+                              status="warn")
+                else:
+                    self._log(f"{prefix}任务完成，共 {total} 家，成功 {ok_n} 家，跳过 {skip_n} 家",
+                              status="ok")
+            elif isinstance(result, list):
                 total = len(result)
                 ok_n = sum(1 for x in result if x.get("状态") == "成功")
                 fail_n = total - ok_n
@@ -696,8 +719,16 @@ class App:
             if not self.selected.get("on_batch_download"):
                 self._log("请先在模板下拉框选择公司清单模板", status="warn")
             return
-        self._log("开始批量下载（按公司清单筛选；状态固定为「待验收」）")
-        Worker("batch_download", {"excel": str(p)}, self._progress, self._done).start()
+        mode_label = (self.mode_menus["on_batch_download"].get()
+                      if "on_batch_download" in self.mode_menus else "API 直连（快）")
+        mode = BATCH_MODE_LABELS.get(mode_label, "api")
+        if mode == "api" and getattr(self, "compat_result", {}).get("use_browser"):
+            self._log("[自检] 平台前端已变化，本次改用「浏览器模拟」", status="warn")
+            mode = "browser"
+        self._log(f"开始批量下载（{'API 直连' if mode == 'api' else '浏览器模拟'}，"
+                  f"按公司清单筛选；状态固定为「待验收」）")
+        Worker("batch_download", {"excel": str(p), "mode": mode},
+               self._progress, self._done).start()
 
     def on_scrape(self):
         self._log("开始抓取银行信息")
@@ -969,20 +1000,22 @@ class App:
         self._button(row, "打开模板文件夹", self.on_open_template_folder,
                      kind="secondary").pack(side="right")
 
-    # ---------- 函证解密标签页（内置国密批量自动化解密） ----------
+    # ---------- 函证解密标签页（上部：批量下载+自动解密；下部：单独解密） ----------
     def _build_encdec_tab(self):
         tab = self.tabview.tab("函证解密")
+
+        # 上部：批量下载（含自动解密）——复用 _build_tab 的模板/方式/按钮机制
+        self._build_tab(tab, DOWNLOAD_FN)
+
+        # 下部：单独批量解密（不受下载影响，可独立使用）
         body = ctk.CTkFrame(tab, fg_color="transparent")
         body.pack(fill="x", padx=16, pady=16)
-
         ctk.CTkLabel(body, text="函证解密", font=self.fh,
                      text_color=TEXT, anchor="w").pack(anchor="w")
         ctk.CTkLabel(body,
                      text="内置国密（SM2/SM4/SM3）解密引擎，批量自动化解密平台加密包。",
                      font=self.fs, text_color=SUB, justify="left", anchor="w",
                      wraplength=760).pack(anchor="w", pady=(4, 0))
-
-        # 批量自动化解密（唯一功能区块）
         self._build_encdec_batch(body)
 
     def _build_encdec_batch(self, body):

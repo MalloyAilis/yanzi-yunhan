@@ -635,3 +635,109 @@ def _safe_dirname(name: str) -> str:
     for ch in '\\/:*?"<>|':
         name = name.replace(ch, "_")
     return name.strip() or "未命名"
+
+
+# --------------------------------------------------------------------------
+# API 直连批量下载（替代 DOM 模拟点击，快一个数量级）
+# --------------------------------------------------------------------------
+def batch_download_by_company_api(company_list: list, progress=None,
+                                  root_dir=None, session_file=None,
+                                  statuses=None, interval: float = 1.5,
+                                  auto_decrypt: bool = True) -> dict:
+    """按公司清单批量下载回函附件（API 直连，不碰浏览器）。
+
+    与 batch_download_by_company 同语义，但数据来自平台列表接口 + 下载接口：
+      1. 一次 list 接口拉全「可下载」状态（默认待验收 012）的函证；
+      2. 客户端按 company_list 用 config.name_matches 归类（平台企业名打码）；
+      3. 每家公司把可下载编号批量 POST 给 batchDownLoad，拿到 ZIP 解压归档；
+      4. 解压出的 confirm_*.zip 是加密包，可选自动调用国密解密（auto_decrypt）；
+      5. 每次运行都重新下载（不做增量去重），解密 PDF 按公司名建文件夹归档。
+
+    statuses: 状态名列表；None 用 config.DOWNLOAD_STATUSES（默认「待验收」）。
+    auto_decrypt: True 时对解压出的 confirm_*.zip 自动解密，PDF 存入
+                  config.ENCDEC_DECRYPT_DIR/<公司名>/（不影响单独解密功能）。
+    返回 {公司名: {状态, 下载数, 解密数, 失败原因}}。
+    """
+    from core import api, encdec
+
+    if statuses is None:
+        statuses = config.DOWNLOAD_STATUSES
+    codes = api.status_codes_for(statuses)
+    root = Path(root_dir) if root_dir else config.next_dated_path(config.OUTPUT_DIR, "批量下载", ext="")
+    root.mkdir(parents=True, exist_ok=True)
+    if progress:
+        progress(0, len(company_list), f"归档目录：{root}（API 直连）")
+
+    results = {}
+    token = api.ensure_token(session_file)
+
+    # 一次拉全可下载状态的函证（列表接口支持 confirmationSysStatus 精确筛选）
+    a = api._Api(token)
+    letters = []
+    for code in codes:
+        letters.extend(api.list_all_confirmations(
+            session_file=session_file, status=code, page_size=200))
+    # 去重（多状态码可能重叠）
+    seen, uniq = set(), []
+    for x in letters:
+        sn = x.get("upstreamEventSerialNo")
+        if sn and sn not in seen:
+            seen.add(sn)
+            uniq.append(x)
+    if progress:
+        progress(0, len(company_list),
+                 f"平台可下载函证 {len(uniq)} 条（状态 {statuses}）")
+
+    for idx, company in enumerate(company_list, 1):
+        rec = {"状态": "失败", "下载数": 0, "解密数": 0, "失败原因": ""}
+        company_dir = root / _safe_dirname(company)
+        try:
+            # 客户端按公司名归类（企业名打码，用 name_matches 容错）
+            matched = [x for x in uniq if config.name_matches(company, x.get("enterpriseName"))]
+            if not matched:
+                rec["状态"] = "跳过"
+                rec["失败原因"] = "该公司在当前状态下没有可下载的函证"
+                results[company] = rec
+                if progress:
+                    progress(idx, len(company_list), {company: rec})
+                continue
+
+            ids = [x.get("upstreamEventSerialNo") for x in matched if x.get("upstreamEventSerialNo")]
+
+            # 批量下载 ZIP（每次都重新下载，不去重）
+            company_dir.mkdir(parents=True, exist_ok=True)
+            zip_path = company_dir / f"回函附件_{datetime.now():%Y%m%d_%H%M%S}.zip"
+            data = api.download_confirmations_zip(ids, session_file=session_file)
+            zip_path.write_bytes(data)
+            rec["ZIP"] = zip_path.name
+            if _unzip(zip_path, company_dir):
+                rec["解压"] = True
+
+            # 自动解密：解压出的 confirm_*.zip 是加密包，逐个解密
+            # 解密 PDF 按公司名建文件夹归档（ENCDEC_DECRYPT_DIR/<公司名>/）
+            if auto_decrypt:
+                dec_ok = dec_fail = 0
+                dec_out = config.ENCDEC_DECRYPT_DIR / _safe_dirname(company)
+                inner_zips = sorted(company_dir.glob("confirm_*.zip"))
+                for iz in inner_zips:
+                    r = encdec.decrypt_package(iz, out_dir=dec_out)
+                    if r["ok"]:
+                        dec_ok += 1
+                    else:
+                        dec_fail += 1
+                        if progress:
+                            progress(idx, len(company_list),
+                                     f"[解密] {iz.name} 失败：{r['error']}")
+                rec["解密数"] = dec_ok
+                rec["解密目录"] = str(dec_out)
+                if dec_fail:
+                    rec["失败原因"] = f"解密失败 {dec_fail} 个"
+            rec["状态"] = "成功"
+            rec["下载数"] = len(ids)
+        except Exception as e:
+            rec["失败原因"] = f"{type(e).__name__}: {e}"
+        results[company] = rec
+        if progress:
+            progress(idx, len(company_list), {company: rec})
+        time.sleep(interval)
+    return results

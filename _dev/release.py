@@ -116,7 +116,8 @@ def build_package():
     _sync_iss_version(ver)
     run(f'"{ISCC}" "{INSTALLER_ISS}"')
 
-    exe = OUTPUT_DIR / f"雁字云函安装程序_v{ver}.exe"
+    # installer.iss 的 OutputBaseFilename 已改为英文名
+    exe = OUTPUT_DIR / f"YanziYunhan_Setup_v{ver}.exe"
     if not exe.exists():
         print(f"❌ 未找到安装程序产物：{exe}")
         sys.exit(1)
