@@ -825,6 +825,15 @@ class App:
             font=self.fxs, text_color=SUB, justify="left", anchor="w",
             wraplength=400).pack(anchor="w", pady=(6, 0))
 
+        # --- 解密私钥状态区块 ---
+        ctk.CTkLabel(body, text="解密私钥", font=self.fb, text_color=TEXT,
+                     anchor="w").pack(anchor="w", pady=(16, 0))
+        self.prikey_label = ctk.CTkLabel(
+            body, text="", font=self.fxs, text_color=SUB, justify="left", anchor="w",
+            wraplength=400)
+        self.prikey_label.pack(anchor="w", pady=(6, 0))
+        self._refresh_prikey_label()
+
         # 分隔线
         ctk.CTkFrame(body, fg_color=BORDER, height=1).pack(fill="x", pady=(16, 0))
 
@@ -878,6 +887,26 @@ class App:
                 "请重启程序使设置生效。")
         else:
             messagebox.showerror("保存失败", "设置保存失败，请检查目录是否有写入权限。")
+
+    def _refresh_prikey_label(self):
+        """刷新解密私钥状态显示：私钥是否就位、期望位置在哪。"""
+        if not hasattr(self, "prikey_label"):
+            return
+        try:
+            from core import config
+            p = config.ENCDEC_PRIKEY
+            if p.exists():
+                self.prikey_label.configure(
+                    text=f"✅ 解密私钥已就位：{p}",
+                    text_color=TEXT)
+            else:
+                self.prikey_label.configure(
+                    text=f"⚠️ 未找到解密私钥 privateKey.pri\n"
+                         f"请将私钥文件放到程序目录：{p.parent}\n"
+                         f"（解密函证压缩包必需）",
+                    text_color=SUB)
+        except Exception:
+            self.prikey_label.configure(text="解密私钥状态：读取失败")
 
     def _on_test_mode_toggle(self):
         """测试模式开关切换：开启时清空编号清单；关闭时按编号精确删除函证。"""

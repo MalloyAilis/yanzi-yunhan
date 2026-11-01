@@ -29,6 +29,9 @@ _USE_Z = False
 
 def _load_private_key() -> str:
     """从 privateKey.pri 读取私钥（去掉可能的 00 前导与空白）。"""
+    if not config.ENCDEC_PRIKEY.exists():
+        raise FileNotFoundError(
+            f"未找到解密私钥 privateKey.pri，请将其放到程序目录：{config.ENCDEC_PRIKEY.parent}")
     raw = config.ENCDEC_PRIKEY.read_text(encoding="utf-8").strip()
     raw = raw.lstrip("\ufeff").strip()
     # 去掉前导 00（BouncyCastle BigInteger 正数符号前缀）
