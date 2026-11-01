@@ -85,7 +85,6 @@ var
 begin
   if not DirExists(AppDir) then
     Exit;
-  { 先记住 data_dir.txt 内容（可能尚未在 InitializeSetup 读取到，双保险）}
   { 遍历并删除 AppDir 下所有文件与子目录，但跳过 data_dir.txt }
   if FindFirst(ExpandConstant(AppDir + '\*'), FindRec) then
   begin
@@ -108,14 +107,14 @@ begin
   end;
 end;
 
-function InitializeSetup(): Boolean;
+procedure InitializeWizard;
 var
   OldDataDir: AnsiString;
   OldDataDirFile: string;
 begin
-  Result := True;
   { 升级前：读取旧版安装目录下的 data_dir.txt，记住用户上次选的数据目录，}
-  { 供清理安装目录后回填，避免升级后用户数据目录被重置为默认。 }
+  { 供清理安装目录后回填，避免升级后用户数据目录被重置为默认。}
+  { 注意：必须在 InitializeWizard 里读（此时 {app} 已初始化），不能在 InitializeSetup 里读。}
   OldDataDirFile := ExpandConstant('{app}\data_dir.txt');
   if FileExists(OldDataDirFile) then
   begin
@@ -125,10 +124,7 @@ begin
         SavedDataDir := Trim(OldDataDir);
     end;
   end;
-end;
 
-procedure InitializeWizard;
-begin
   { 新增「选择数据目录」页：模板 / output / 解密函证 统一存放到用户所选根目录 }
   DataDirPage := CreateInputDirPage(
     wpSelectDir,
