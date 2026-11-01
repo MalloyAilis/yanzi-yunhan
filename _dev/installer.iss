@@ -4,7 +4,7 @@
 ;   2. 安装 Inno Setup 6（https://jrsoftware.org/isinfo.php）
 ;   3. 用 Inno Setup 编译器打开本文件，或命令行编译：
 ;      ISCC.exe installer.iss
-;   4. 产物在 Output/ 下：雁字云函安装程序_v1.0.0.exe
+;   4. 产物在 Output/ 下：YanziYunhan_Setup_v1.0.0.exe（英文名，兼容 GitHub 上传）
 ;
 ; 版本号从 core/config.py 读取不便，这里手动与 config.APP_VERSION 保持一致；
 ; 每次发布前记得同步修改下方 MyAppVersion。
@@ -28,7 +28,8 @@ DisableProgramGroupPage=yes
 ; 默认路径追加版本号，避免不同版本互相覆盖（用户可自行修改）
 ; 输出目录
 OutputDir=Output
-OutputBaseFilename={#MyAppName}安装程序_v{#MyAppVersion}
+; 用英文文件名（GitHub Releases 上传中文 asset 名会被截断丢失）
+OutputBaseFilename=YanziYunhan_Setup_v{#MyAppVersion}
 ; 压缩
 Compression=lzma2
 SolidCompression=yes

@@ -99,22 +99,20 @@ jobs:
             ISCC=$(find /c/ -name "ISCC.exe" 2>/dev/null | head -1)
           fi
           echo "ISCC = $ISCC"
+          ISCC_DIR=$(dirname "$ISCC")
+          # 复制中文语言包（winget 装的 Inno Setup 默认不带中文包）
+          if [ -f "$ISCC_DIR/Languages/ChineseSimplified.isl" ]; then
+            echo "中文语言包已存在"
+          else
+            cp _dev/ChineseSimplified.isl "$ISCC_DIR/Languages/ChineseSimplified.isl"
+            echo "已复制中文语言包"
+          fi
           # 同步 installer.iss 的版本号
           VER="${{ steps.version.outputs.version }}"
           sed -i "s/#define MyAppVersion \"[^\"]*\"/#define MyAppVersion \"$VER\"/" _dev/installer.iss
           # 编译
           "$ISCC" _dev/installer.iss
           echo "=== Output 产物 ==="
-          ls -la _dev/Output/
-
-      - name: 重命名为英文文件名（GitHub 会截断中文 asset 名）
-        shell: bash
-        run: |
-          VER="${{ steps.version.outputs.version }}"
-          if [ -f "_dev/Output/雁字云函安装程序_v${VER}.exe" ]; then
-            mv "_dev/Output/雁字云函安装程序_v${VER}.exe" "_dev/Output/YanziYunhan_Setup_v${VER}.exe"
-            echo "已重命名"
-          fi
           ls -la _dev/Output/
 
       - name: 创建 Release 并上传
