@@ -21,15 +21,81 @@ else:
 APP_NAME = "雁字云函"
 APP_VERSION = "1.0.3"
 
+# ---- 用户设置持久化（自定义数据根目录）----
+# settings.json 固定放在 Windows 用户目录 %LOCALAPPDATA%\雁字云函\ 下（总是可写，
+# 独立于数据根目录，避免循环依赖与 Program Files 只读问题）。
+# 存 {"data_dir": "D:/xxx"}。用户在设置面板里可改，改后需重启生效。
+def _resolve_settings_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        base = os.environ.get("LOCALAPPDATA")
+        if base:
+            return Path(base) / APP_NAME
+    # 开发模式/无 LOCALAPPDATA：用项目根目录
+    return BASE_DIR
+
+
+SETTINGS_DIR = _resolve_settings_dir()
+SETTINGS_FILE = SETTINGS_DIR / "settings.json"
+
+
+def load_settings() -> dict:
+    """读取用户设置；文件不存在或损坏时返回空 dict。"""
+    try:
+        if SETTINGS_FILE.exists():
+            with open(SETTINGS_FILE, encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+def save_settings(data: dict) -> bool:
+    """写入用户设置（原子：先写临时文件再替换，避免写一半损坏）。"""
+    try:
+        SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = SETTINGS_FILE.with_suffix(".json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        tmp.replace(SETTINGS_FILE)
+        return True
+    except Exception:
+        return False
+
+
 # ---- 用户数据目录（与程序文件分离，可写）----
 # 正规软件做法：程序文件只读放在安装目录，用户数据（登录态/下载结果/解密产物）
 # 放到每个 Windows 用户独立的位置，避免装到 Program Files 后因只读而报错，
 # 也避免卸载时误删用户数据。
-# 环境变量 YANZI_DATA_DIR 可覆盖（调试/便携场景用）。
+# 优先级：
+#   1. 环境变量 YANZI_DATA_DIR（调试/便携场景）
+#   2. 安装向导写入的 data_dir.txt（安装目录下，用户安装时选择的数据目录）
+#   3. 设置面板 settings.json 的自定义 data_dir
+#   4. 默认 %LOCALAPPDATA%\雁字云函（打包）/ 项目根目录（开发）
+def _read_data_dir_txt() -> Path | None:
+    """读取安装向导写入的数据目录（安装目录下 data_dir.txt）。"""
+    try:
+        p = BASE_DIR / "data_dir.txt"
+        if p.exists():
+            v = p.read_text(encoding="utf-8").strip()
+            if v:
+                return Path(v)
+    except Exception:
+        pass
+    return None
+
+
 def _resolve_data_dir() -> Path:
     override = os.environ.get("YANZI_DATA_DIR")
     if override:
         return Path(override)
+    installed = _read_data_dir_txt()
+    if installed:
+        return installed
+    # 用户在设置面板指定的数据根目录（模板/output/解密函证 都放它下面）
+    custom = load_settings().get("data_dir")
+    if custom and str(custom).strip():
+        return Path(str(custom).strip())
     if getattr(sys, "frozen", False):
         # 打包模式：%LOCALAPPDATA%\雁字云函（Windows 标准用户数据目录）
         base = os.environ.get("LOCALAPPDATA")
@@ -66,14 +132,38 @@ LOGIN_URL = SITE + "#/login"
 # 集成方式：GUI「函证解密」标签页内置解密引擎，批量自动化解密平台加密包。
 # 私钥位于程序根目录 privateKey.pri，请勿移动或删改。
 ENCDEC_PRIKEY = BASE_DIR / "privateKey.pri"           # 本机构私钥（解密用，勿外发）
-ENCDEC_DECRYPT_DIR = DATA_HOME / "解密文件"             # 解密产物输出目录（用户数据，随 DATA_HOME）
+ENCDEC_DECRYPT_DIR = DATA_HOME / "解密函证"             # 解密产物输出目录（用户数据，随 DATA_HOME）
 
 # 制函模板路径（两种制函方式各自指向对应模板）
-TEMPLATES_DIR = BASE_DIR / "templates"
+# 模板目录跟随数据根目录（DATA_HOME），与 output/解密函证 统一存放；
+# 内置模板（发函清单/批量制函/公司清单）随程序分发在 BASE_DIR/templates，
+# 首次运行由 _ensure_builtin_templates() 复制到 DATA_HOME/templates。
+TEMPLATES_DIR = DATA_HOME / "templates"
+_BUILTIN_TEMPLATES_DIR = BASE_DIR / "templates"          # 随程序分发内置模板（只读来源）
 DISPATCH_TEMPLATE = TEMPLATES_DIR / "发函清单模板.xlsx"   # 函证制作(单个)/逐条制函
 BATCH_MAKE_TEMPLATE = TEMPLATES_DIR / "批量制函模板.xlsx"  # 批量制函(一窗口多函证)
 COMPANY_LIST_TEMPLATE = TEMPLATES_DIR / "公司清单模板.xlsx"  # 批量下载(公司清单)
 MANAGED_TEMPLATES_DIR = TEMPLATES_DIR  # 模板管理目录（用户管理的模板注册到根目录 templates/）
+
+
+def ensure_builtin_templates() -> None:
+    """首次运行：把内置模板从 BASE_DIR/templates 复制到 DATA_HOME/templates（不覆盖已有）。
+
+    仅当内置来源目录存在且目标目录缺文件时补全；用户已建/已改的模板不覆盖。
+    """
+    try:
+        if not _BUILTIN_TEMPLATES_DIR.exists():
+            return
+        TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
+        for src in _BUILTIN_TEMPLATES_DIR.glob("*.xlsx"):
+            if src.name.startswith("~$"):          # 跳过 Excel 临时锁文件
+                continue
+            dst = TEMPLATES_DIR / src.name
+            if not dst.exists():
+                import shutil
+                shutil.copy2(src, dst)
+    except Exception:
+        pass
 
 # 平台接口常量
 # SM4 密钥：硬编码在前端 bundle 中（公开、非机密；ECB 确定性加密），仅用于批量制函接口
@@ -102,6 +192,7 @@ DOWNLOAD_STATUSES = ["待验收"]
 def ensure_dirs():
     for d in (DATA_DIR, OUTPUT_DIR, LOG_DIR, ATTACH_DIR, SESSIONS_DIR):
         d.mkdir(parents=True, exist_ok=True)
+    ensure_builtin_templates()
 
 
 def next_dated_path(directory, prefix, ext=".xlsx") -> Path:

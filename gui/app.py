@@ -742,7 +742,7 @@ class App:
     def _build_settings_window(self):
         win = ctk.CTkToplevel(self.root)
         win.title("设置")
-        win.geometry("420x300")
+        win.geometry("460x460")
         win.resizable(False, False)
         win.configure(fg_color=SURF)
         # 设为父窗口的 transient 子窗口：始终浮在主窗口之上，不会藏到后面
@@ -753,8 +753,8 @@ class App:
         # 居中于主窗口
         try:
             win.update_idletasks()
-            x = self.root.winfo_x() + (self.root.winfo_width() - 420) // 2
-            y = self.root.winfo_y() + (self.root.winfo_height() - 300) // 2
+            x = self.root.winfo_x() + (self.root.winfo_width() - 460) // 2
+            y = self.root.winfo_y() + (self.root.winfo_height() - 460) // 2
             win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
         except Exception:
             pass
@@ -802,6 +802,32 @@ class App:
         # 分隔线
         ctk.CTkFrame(body, fg_color=BORDER, height=1).pack(fill="x", pady=(16, 0))
 
+        # --- 目录设置区块 ---
+        ctk.CTkLabel(body, text="目录设置", font=self.fb, text_color=TEXT,
+                     anchor="w").pack(anchor="w", pady=(16, 0))
+
+        dir_row = ctk.CTkFrame(body, fg_color="transparent")
+        dir_row.pack(anchor="w", pady=(8, 0))
+        self.dir_set_btn = self._button(dir_row, "选择数据目录", self.on_choose_data_dir,
+                                        kind="secondary")
+        self.dir_set_btn.pack(side="left")
+
+        self.dir_set_label = ctk.CTkLabel(
+            body, text="", font=self.fxs, text_color=SUB, justify="left", anchor="w",
+            wraplength=400)
+        self.dir_set_label.pack(anchor="w", pady=(6, 0))
+        self._refresh_dir_label()
+
+        ctk.CTkLabel(
+            body,
+            text="数据目录统一存放模板、output（下载/导出）、解密函证 等运行产物。"
+                 "修改后需重启程序生效。",
+            font=self.fxs, text_color=SUB, justify="left", anchor="w",
+            wraplength=400).pack(anchor="w", pady=(6, 0))
+
+        # 分隔线
+        ctk.CTkFrame(body, fg_color=BORDER, height=1).pack(fill="x", pady=(16, 0))
+
         # --- 检查更新区块 ---
         ctk.CTkLabel(body, text="软件更新", font=self.fb, text_color=TEXT,
                      anchor="w").pack(anchor="w", pady=(16, 0))
@@ -814,6 +840,44 @@ class App:
             upd_row, text=f"当前版本 v{config.APP_VERSION}", font=self.fxs,
             text_color=SUB)
         self.settings_update_label.pack(side="left", padx=(10, 0))
+
+    def _refresh_dir_label(self):
+        """刷新目录设置里的当前数据目录显示。"""
+        if not hasattr(self, "dir_set_label"):
+            return
+        try:
+            from core import config
+            cur = config.DATA_HOME
+            # 标注来源：自定义 or 默认
+            custom = config.load_settings().get("data_dir")
+            tag = "（自定义）" if custom and str(custom).strip() else "（默认）"
+            self.dir_set_label.configure(
+                text=f"当前数据目录：{cur}\n{tag} 模板 / output / 解密函证 均存于此")
+        except Exception:
+            self.dir_set_label.configure(text="当前数据目录：读取失败")
+
+    def on_choose_data_dir(self):
+        """选择数据根目录并写入 settings.json；提示重启生效。"""
+        cur = str(config.DATA_HOME)
+        chosen = filedialog.askdirectory(
+            title="选择数据目录（模板/output/解密函证 统一存放位置）",
+            initialdir=cur if Path(cur).exists() else None)
+        if not chosen:
+            return
+        chosen = str(Path(chosen))
+        # 读取现有设置，保留其它键，只更新 data_dir
+        settings = config.load_settings()
+        settings["data_dir"] = chosen
+        if config.save_settings(settings):
+            self.dir_set_label.configure(
+                text=f"当前数据目录：{chosen}\n（自定义）已保存，重启程序后生效")
+            messagebox.showinfo(
+                "设置已保存",
+                f"数据目录已设置为：\n{chosen}\n\n"
+                "模板 / output / 解密函证 将统一存放到此目录。\n"
+                "请重启程序使设置生效。")
+        else:
+            messagebox.showerror("保存失败", "设置保存失败，请检查目录是否有写入权限。")
 
     def _on_test_mode_toggle(self):
         """测试模式开关切换：开启时清空编号清单；关闭时按编号精确删除函证。"""

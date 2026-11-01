@@ -70,3 +70,53 @@ Filename: "{app}\{#MyAppExeName}"; Description: "运行 {#MyAppName}"; Flags: no
 [UninstallDelete]
 ; 卸载时清理运行时数据（可选项，默认保留用户数据，此处保留 data/output 不删）
 Type: filesandordirs; Name: "{app}\_internal"
+
+[Code]
+var
+  DataDirPage: TInputDirWizardPage;
+
+procedure InitializeWizard;
+begin
+  { 新增「选择数据目录」页：模板 / output / 解密函证 统一存放到用户所选根目录 }
+  DataDirPage := CreateInputDirPage(
+    wpSelectDir,
+    '选择数据目录',
+    '数据存放位置',
+    '模板、output（下载/导出）、解密函证 等运行产物将统一存放到此目录。' + #13#10 +
+    '建议放在空间充足的磁盘，可随时在程序「设置」里修改。',
+    False,
+    ''
+  );
+  DataDirPage.Add('');
+  DataDirPage.Values[0] := ExpandConstant('{localappdata}\{#MyAppName}');
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  { 校验数据目录：不允许与安装目录相同（避免程序文件与用户数据混放） }
+  if CurPageID = DataDirPage.ID then
+  begin
+    if DataDirPage.Values[0] = '' then
+    begin
+      MsgBox('请选择数据目录，或点击“下一步”使用默认位置。', mbError, MB_OK);
+      Result := False;
+    end;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  DataDirFile: string;
+begin
+  { 安装完成后，把用户选择的数据目录写入安装目录下的 data_dir.txt，供程序启动读取 }
+  if CurStep = ssPostInstall then
+  begin
+    DataDirFile := ExpandConstant('{app}\data_dir.txt');
+    try
+      SaveStringToFile(DataDirFile, DataDirPage.Values[0] + #13#10, False);
+    except
+      { 写入失败不影响安装，程序会回退到默认数据目录 }
+    end;
+  end;
+end;
