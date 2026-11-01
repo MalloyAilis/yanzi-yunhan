@@ -6,6 +6,7 @@
      线程安全: Worker 只入 ui_queue, 主线程 _poll_ui 轮询执行。
      图标方案: title('') + 顶层 hwnd(GetParent) 设类图标NULL + WM_SETICON(BIG=照片,SMALL=0)。
 """
+import json
 import queue
 import threading
 import time
@@ -57,7 +58,6 @@ FUNCTIONS = [
                 "title": "批量发函（逐条制函）",
                 "desc": "按发函清单逐条自动制作函证。清单需含「询证开始日期 / 询证结束日期」列。",
                 "template": config.DISPATCH_TEMPLATE,
-                "mode": True,
                 "action": "开始执行",
                 "handler": "on_dispatch",
             },
@@ -65,33 +65,8 @@ FUNCTIONS = [
                 "title": "批量制函（一窗口多函证）",
                 "desc": "一窗口多函证批量生成，保存为待提交状态，不会实际提交。",
                 "template": config.BATCH_MAKE_TEMPLATE,
-                "mode": True,
                 "action": "开始执行",
                 "handler": "on_batch_make",
-            },
-        ],
-    },
-    {
-        "nav": "函证管理",
-        "tab": "函证管理",
-        "items": [
-            {
-                "title": "查询回函情况",
-                "desc": "自动查询当前账户的回函情况，并导出到 Excel。",
-                "action": "开始查询",
-                "handler": "on_query",
-            },
-            {
-                "title": "抓取银行信息",
-                "desc": "抓取银行信息专区数据，供制函或查询使用。",
-                "action": "开始抓取",
-                "handler": "on_scrape",
-            },
-            {
-                "title": "删除待提交函证（测试清理）",
-                "desc": "列出并删除当前账号的全部「待提交」函证，仅用于清理测试数据；删除前会二次确认，删除不可恢复。",
-                "action": "查询并删除",
-                "handler": "on_delete_confirms",
             },
         ],
     },
@@ -104,17 +79,12 @@ TEMPLATE_FUNCS = {
     "on_batch_download": (config.COMPANY_LIST_TEMPLATE, "选择公司清单模板（批量下载按公司筛选）"),
 }
 
-# 批量制函方式：显示名 → Worker params["mode"]（API 直连为主，浏览器模拟为回退）
-BATCH_MODE_LABELS = {"API 直连（快）": "api", "浏览器模拟（回退）": "browser"}
-
 # 批量下载功能定义（挂在「函证解密」标签页上部，下载后自动解密）
 DOWNLOAD_FN = {
     "title": "批量下载（自动解密）",
     "desc": "按公司清单下载「待验收」回函附件，下载后自动调用国密解密引擎解密"
             "（不影响下方「批量自动化解密」单独使用）。",
     "template": config.COMPANY_LIST_TEMPLATE,
-    "mode": True,
-    "mode_label": "下载方式",
     "action": "开始下载并解密",
     "handler": "on_batch_download",
 }
@@ -237,11 +207,17 @@ class App:
         self.run_buttons = {}     # handler -> 「开始执行」按钮
         self.path_labels = {}     # handler -> 模板名标签
         self.template_menus = {}  # handler -> 模板下拉框
-        self.mode_menus = {}      # handler -> 制函方式下拉框（批量制函）
+        self.global_api_switch = None  # 顶栏全局 API/浏览器模拟开关
 
         # 顶栏会话控件（左段登录按钮 + 右段下拉，_build_topbar 中创建）
         self.session_login_btn = None
         self.session_menu = None
+        self.settings_btn = None
+
+        # 设置面板引用（CTkToplevel，单例，关闭后置 None）
+        self.settings_win = None
+        self.test_mode_var = None  # 测试模式开关变量（BooleanVar）
+        self.settings_update_btn = None  # 设置面板里的「检查更新」按钮
 
         # tkinter 线程安全: Worker 线程只入队, 主线程轮询执行 UI 更新
         self.ui_queue = queue.Queue()
@@ -298,10 +274,15 @@ class App:
         # 右：会话状态 + 刷新 + 会话分段控件
         right = ctk.CTkFrame(inner, fg_color="transparent")
         right.pack(side="right")
-        # 检查更新按钮（联网比对版本；后台线程执行，不阻塞界面）
-        self.check_update_btn = self._button(right, "检查更新", self.on_check_update,
-                                             kind="secondary")
-        self.check_update_btn.pack(side="left", padx=(0, 12))
+        # 全局 API/浏览器模拟开关（统一所有功能的制函/下载方式）
+        self.global_api_switch = ctk.CTkSwitch(
+            right, text="API 直连",
+            font=self.fs, text_color=TEXT,
+            fg_color=INPUT, progress_color=ACC, button_color="#ffffff",
+            button_hover_color="#dddddd",
+            command=self._on_global_api_switch)
+        self.global_api_switch.select()  # 默认开=API 直连
+        self.global_api_switch.pack(side="left", padx=(0, 8))
         self.session_dot = ctk.CTkLabel(right, text="●", font=self.fs,
                                         text_color=DOT_OFF)
         self.session_dot.pack(side="left")
@@ -328,6 +309,13 @@ class App:
             height=30, width=32, dynamic_resizing=False)
         self.session_menu.set(SESSION_MENU_EMPTY)  # 平时只露箭头
         self.session_menu.pack(side="left")
+        # 设置图标按钮（最右段：点击打开设置面板，测试模式 / 检查更新）
+        self.settings_btn = self._button(right, "⚙", self.on_open_settings,
+                                         kind="secondary", width=34)
+        # 用 Segoe UI Symbol 字体渲染齿轮，避免在默认字体下把 ⚙ 显示成「花」
+        self.settings_btn.configure(
+            font=ctk.CTkFont(family="Segoe UI Symbol", size=14))
+        self.settings_btn.pack(side="right", padx=(8, 0))
 
     # ---------- 功能面板（Tabview 分段标签） ----------
     def _build_content(self):
@@ -351,10 +339,6 @@ class App:
         self.tabview.add("函证状态")
         self._build_status_tab()
         self._build_open_folder_row(self.tabview.tab("函证状态"))
-
-        # 函证管理（合并查询回函 + 批量下载 + 抓取银行信息）— 倒数第二个窗口
-        self.tabview.add("函证管理")
-        self._build_group_tab(self.tabview.tab("函证管理"), FUNCTIONS[2]["items"])
 
         # 函证解密（内置国密 SM2/SM4/SM3 批量自动化解密）
         self.tabview.add("函证解密")
@@ -408,20 +392,6 @@ class App:
                 height=30, width=220)
             self.template_menus[handler].set("（无模板）")
             self.template_menus[handler].pack(side="left")
-            if fn.get("mode"):
-                # 方式切换：API 直连（默认，快）/ 浏览器模拟（回退）
-                mode_label = fn.get("mode_label", "制函方式")
-                ctk.CTkLabel(row, text=f"{mode_label}：", font=self.fs,
-                             text_color=TEXT).pack(side="left", padx=(12, 0))
-                self.mode_menus[handler] = ctk.CTkOptionMenu(
-                    row, values=list(BATCH_MODE_LABELS.keys()),
-                    font=self.fb, fg_color=INPUT, button_color=ACC,
-                    button_hover_color=ACC_H, text_color=TEXT,
-                    dropdown_fg_color=SURF, dropdown_hover_color=ACC_H,
-                    dropdown_text_color=TEXT, corner_radius=6,
-                    height=30, width=150)
-                self.mode_menus[handler].set(list(BATCH_MODE_LABELS.keys())[0])
-                self.mode_menus[handler].pack(side="left")
             self.run_buttons[handler] = self._button(
                 row, fn["action"],
                 command=lambda h=handler: getattr(self, h)(),
@@ -520,6 +490,9 @@ class App:
         self.compat_result = r  # 供制函时参考（前端已变则改用浏览器模式）
         self.compat_text.configure(text=f"自检：{self._compat_short(r)}",
                                    text_color=TEXT if r.get("changed") else SUB)
+        # 平台前端已变化（API 直连会失败）→ 自动把全局开关切到浏览器模拟
+        if r.get("use_browser"):
+            self._auto_fallback_to_browser("平台前端已变化")
 
     @staticmethod
     def _compat_short(r):
@@ -530,6 +503,21 @@ class App:
         if r.get("key_ok") is None:
             return "无法访问，未检查"
         return "正常"
+
+    def _auto_fallback_to_browser(self, reason: str):
+        """API 不可用时自动把全局开关切到「浏览器模拟」，并提示用户。
+
+        reason: 判定 API 不可用的原因（用于日志）。
+        仅在当前仍为 API 直连时执行切换，避免重复提示。
+        """
+        sw = getattr(self, "global_api_switch", None)
+        if sw is None:
+            return
+        if not sw.get():
+            return  # 已是浏览器模拟，无需切换
+        sw.deselect()
+        self._on_global_api_switch()
+        self._log(f"[API 自检] {reason}，已自动切换到「浏览器模拟」", status="warn")
 
     # ---------- 写入自检（登录后试写 1 条并立即删除） ----------
     def _run_write_selfcheck(self):
@@ -549,6 +537,9 @@ class App:
         self.write_result = {"ok": ok, "msg": msg}
         self.write_text.configure(text=f"写入自检：{'正常' if ok else '异常'}",
                                   text_color=TEXT if ok else SUB)
+        # 写入自检失败 = API 直连当前不可用 → 自动切到浏览器模拟
+        if not ok:
+            self._auto_fallback_to_browser(f"API 写入自检失败（{msg}）")
 
     # ---------- 模板下拉框（数据源 = templates/ 文件夹） ----------
     def _refresh_template_menus(self, silent=False):
@@ -579,6 +570,15 @@ class App:
         self.selected[handler] = name
         self.path_labels[handler].configure(text=f"模板：{name}", text_color=TEXT)
         self._set_enabled(self.run_buttons[handler], True)
+
+    def _on_global_api_switch(self):
+        """全局方式开关切换时更新文字：开=API 直连，关=浏览器模拟。"""
+        self.global_api_switch.configure(
+            text="API 直连" if self.global_api_switch.get() else "浏览器模拟")
+
+    def _get_mode(self, handler=None) -> str:
+        """读取全局方式开关状态：开=api（API 直连），关=browser（浏览器模拟）。"""
+        return "api" if self.global_api_switch.get() else "browser"
 
     # ---------- 日志 ----------
     def _poll_ui(self):
@@ -680,9 +680,7 @@ class App:
             if not self.selected.get("on_dispatch"):
                 self._log("请先在模板下拉框选择发函清单模板", status="warn")
             return
-        mode_label = (self.mode_menus["on_dispatch"].get()
-                      if "on_dispatch" in self.mode_menus else "API 直连（快）")
-        mode = BATCH_MODE_LABELS.get(mode_label, "api")
+        mode = self._get_mode("on_dispatch")
         if mode == "api" and getattr(self, "compat_result", {}).get("use_browser"):
             self._log("[自检] 平台前端已变化，本次改用「浏览器模拟」", status="warn")
             mode = "browser"
@@ -696,9 +694,7 @@ class App:
             if not self.selected.get("on_batch_make"):
                 self._log("请先在模板下拉框选择批量制函模板", status="warn")
             return
-        mode_label = (self.mode_menus["on_batch_make"].get()
-                      if "on_batch_make" in self.mode_menus else "API 直连（快）")
-        mode = BATCH_MODE_LABELS.get(mode_label, "api")
+        mode = self._get_mode("on_batch_make")
         if mode == "api" and getattr(self, "compat_result", {}).get("use_browser"):
             self._log("[自检] 平台前端已变化，本次改用「浏览器模拟」", status="warn")
             mode = "browser"
@@ -719,9 +715,7 @@ class App:
             if not self.selected.get("on_batch_download"):
                 self._log("请先在模板下拉框选择公司清单模板", status="warn")
             return
-        mode_label = (self.mode_menus["on_batch_download"].get()
-                      if "on_batch_download" in self.mode_menus else "API 直连（快）")
-        mode = BATCH_MODE_LABELS.get(mode_label, "api")
+        mode = self._get_mode("on_batch_download")
         if mode == "api" and getattr(self, "compat_result", {}).get("use_browser"):
             self._log("[自检] 平台前端已变化，本次改用「浏览器模拟」", status="warn")
             mode = "browser"
@@ -734,55 +728,140 @@ class App:
         self._log("开始抓取银行信息")
         Worker("scrape", {}, self._progress, self._done).start()
 
-    # ---------- 删除待提交函证（测试清理，二次确认防误触） ----------
-    def on_delete_confirms(self):
-        self._log("查询当前账号的「待提交」函证...")
-        threading.Thread(target=self._fetch_confirms_worker, daemon=True).start()
+    # ---------- 测试模式（开关：打开→期间制作函证编号被记录；关闭→按编号精确删除） ----------
+    @staticmethod
+    def _load_test_mode() -> dict:
+        """读取测试模式状态文件，返回 {enabled: bool, serials: list}。"""
+        from core import test_mode
+        return test_mode.load_state()
 
-    def _fetch_confirms_worker(self):
+    def _test_mode_enabled(self) -> bool:
+        from core import test_mode
+        return test_mode.is_enabled()
+
+    def on_open_settings(self):
+        """打开设置面板（单例弹窗）：测试模式开关 + 检查更新。"""
+        if self.settings_win is not None and self.settings_win.winfo_exists():
+            self.settings_win.lift()
+            self.settings_win.focus_force()
+            return
+        self._build_settings_window()
+
+    def _build_settings_window(self):
+        win = ctk.CTkToplevel(self.root)
+        win.title("设置")
+        win.geometry("420x300")
+        win.resizable(False, False)
+        win.configure(fg_color=SURF)
+        # 设为父窗口的 transient 子窗口：始终浮在主窗口之上，不会藏到后面
         try:
-            from core import api
-            rows = api.list_confirmations()  # 默认待提交 010
-            self.ui_queue.put((self._confirm_delete, (rows,)))  # 回主线程弹确认框
-        except Exception as e:
-            self._log(f"查询失败，{type(e).__name__}，{e}", status="err")
+            win.transient(self.root)
+        except Exception:
+            pass
+        # 居中于主窗口
+        try:
+            win.update_idletasks()
+            x = self.root.winfo_x() + (self.root.winfo_width() - 420) // 2
+            y = self.root.winfo_y() + (self.root.winfo_height() - 300) // 2
+            win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        except Exception:
+            pass
+        self.settings_win = win
+        # 置顶 + 抢焦点，确保弹出时在最前（延迟一帧等窗口真正显示后再 lift）
+        win.lift()
+        win.attributes("-topmost", True)
+        win.focus_force()
+        win.after(100, lambda: (win.lift(), win.attributes("-topmost", False)))
 
-    def _confirm_delete(self, rows):
-        """主线程：列出待删除清单 + 二次确认（默认「否」）"""
-        if not rows:
-            self._log("没有待提交函证，无需删除", status="warn")
-            return
-        for i, r in enumerate(rows, 1):
-            self._log(f"  {i}. {r.get('enterpriseName', '')} | {r.get('projectName', '')} | "
-                      f"{r.get('bankName', '')} | {r.get('createTime', '')} | "
-                      f"{r.get('upstreamEventSerialNo', '')}")
-        n = len(rows)
-        ok = messagebox.askyesno(
-            "确认删除待提交函证",
-            f"将删除当前账号的全部 {n} 条「待提交」函证。\n\n"
-            f"此操作不可恢复，请先核对上方日志中的清单！\n\n确认继续？",
-            icon="warning", default="no")
-        if not ok:
-            self._log("已取消删除", status="warn")
-            return
-        self._log(f"开始删除 {n} 条待提交函证...")
-        threading.Thread(target=self._delete_confirms_worker, args=(rows,), daemon=True).start()
+        def _on_close():
+            self.settings_win = None
+            self.settings_update_btn = None
+            win.destroy()
 
-    def _delete_confirms_worker(self, rows):
+        win.protocol("WM_DELETE_WINDOW", _on_close)
+
+        body = ctk.CTkFrame(win, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=18, pady=18)
+
+        # 标题
+        ctk.CTkLabel(body, text="设置", font=self.fh, text_color=TEXT,
+                     anchor="w").pack(anchor="w")
+
+        # --- 测试模式区块 ---
+        test_row = ctk.CTkFrame(body, fg_color="transparent")
+        test_row.pack(fill="x", pady=(16, 4))
+        tm_state = self._load_test_mode()
+        self.test_mode_var = ctk.BooleanVar(value=bool(tm_state.get("enabled")))
+        self.test_mode_switch = ctk.CTkSwitch(
+            test_row, text="测试模式", variable=self.test_mode_var,
+            command=self._on_test_mode_toggle,
+            font=self.fb, text_color=TEXT,
+            fg_color=INPUT, progress_color=ACC, button_color="#ffffff",
+            button_hover_color="#dddddd")
+        self.test_mode_switch.pack(side="left")
+
+        ctk.CTkLabel(
+            body,
+            text="开启后，本账号制作的函证编号将被记录；关闭测试模式时，"
+                 "按编号精确删除这些测试函证。",
+            font=self.fxs, text_color=SUB, justify="left", anchor="w",
+            wraplength=360).pack(anchor="w", pady=(6, 0))
+
+        # 分隔线
+        ctk.CTkFrame(body, fg_color=BORDER, height=1).pack(fill="x", pady=(16, 0))
+
+        # --- 检查更新区块 ---
+        ctk.CTkLabel(body, text="软件更新", font=self.fb, text_color=TEXT,
+                     anchor="w").pack(anchor="w", pady=(16, 0))
+        upd_row = ctk.CTkFrame(body, fg_color="transparent")
+        upd_row.pack(anchor="w", pady=(8, 0))
+        self.settings_update_btn = self._button(upd_row, "检查更新", self.on_check_update,
+                                                kind="secondary")
+        self.settings_update_btn.pack(side="left")
+        self.settings_update_label = ctk.CTkLabel(
+            upd_row, text=f"当前版本 v{config.APP_VERSION}", font=self.fxs,
+            text_color=SUB)
+        self.settings_update_label.pack(side="left", padx=(10, 0))
+
+    def _on_test_mode_toggle(self):
+        """测试模式开关切换：开启时清空编号清单；关闭时按编号精确删除函证。"""
+        from core import test_mode
+        enabled = bool(self.test_mode_var.get())
+        if enabled:
+            test_mode.enable()
+            self._log("测试模式已开启：此期间制作的函证编号将被记录，关闭时自动删除", status="warn")
+        else:
+            serials = test_mode.disable_and_take_serials()
+            if not serials:
+                self._log("测试模式已关闭，没有需要删除的测试函证", status="ok")
+                return
+            self._log(f"测试模式已关闭，将按编号精确删除 {len(serials)} 条测试函证…")
+            threading.Thread(target=self._test_mode_cleanup_worker,
+                             args=(serials,), daemon=True).start()
+
+    def _test_mode_cleanup_worker(self, serials):
+        """后台：按记录的函证编号精确删除（不再按时间粗筛）。"""
         from core import api
-        total = len(rows)
-        ok = 0
-        for i, r in enumerate(rows, 1):
-            sn = r.get("upstreamEventSerialNo")
-            try:
-                api.delete_confirmation(sn)
-                ok += 1
-                self._progress(i, total, {"银行账号": r.get("enterpriseName", ""),
-                                          "状态": "已删除", "失败原因": str(sn)})
-            except Exception as e:
-                self._progress(i, total, {"银行账号": r.get("enterpriseName", ""),
-                                          "状态": "失败", "失败原因": str(e)})
-        self._log(f"删除完成，成功 {ok} 条，失败 {total - ok} 条", status="ok")
+        try:
+            targets = [s for s in serials if s]
+            if not targets:
+                self._log("没有需要删除的测试函证", status="ok")
+                return
+            self._log(f"将按编号删除 {len(targets)} 条测试函证…")
+            ok = 0
+            for i, sn in enumerate(targets, 1):
+                try:
+                    api.delete_confirmation(sn)
+                    ok += 1
+                    self._progress(i, len(targets),
+                                   {"银行账号": sn, "状态": "已删除", "失败原因": str(sn)})
+                except Exception as e:
+                    self._progress(i, len(targets),
+                                   {"银行账号": sn, "状态": "失败", "失败原因": str(e)})
+            self._log(f"测试函证删除完成，成功 {ok} 条，失败 {len(targets) - ok} 条",
+                      status="ok")
+        except Exception as e:
+            self._log(f"删除测试函证异常，{type(e).__name__}，{e}", status="err")
 
     # ---------- 函证状态管理 ----------
     def on_status_refresh(self):
@@ -794,10 +873,16 @@ class App:
         self._log("开始刷新函证状态（按平台筛选项拉取，输出到 output/函证状态/，不覆盖模板）")
         Worker("status_refresh", {"filters": filters}, self._progress, self._done).start()
 
+    def _set_update_btn(self, enabled: bool):
+        """统一设置「检查更新」按钮状态（按钮在设置面板内，可能未打开）。"""
+        btn = getattr(self, "settings_update_btn", None)
+        if btn is not None and btn.winfo_exists():
+            btn.configure(state="normal" if enabled else "disabled")
+
     def on_check_update(self):
         """检查更新：联网比对版本，有新版则询问是否下载升级。"""
         self._log("正在检查更新…")
-        self.check_update_btn.configure(state="disabled")
+        self._set_update_btn(False)
 
         def _run():
             from core import updater
@@ -812,7 +897,7 @@ class App:
 
     def _on_update_result(self, res):
         """主线程处理检查更新结果（弹窗提示）。"""
-        self.check_update_btn.configure(state="normal")
+        self._set_update_btn(True)
         if not res.ok:
             self._log(res.message, status="warn")
             messagebox.showinfo("检查更新", res.message)
@@ -833,7 +918,7 @@ class App:
     def _do_update(self, res):
         """确认后执行下载 + 静默升级。"""
         self._log("开始下载更新…")
-        self.check_update_btn.configure(state="disabled")
+        self._set_update_btn(False)
 
         def _run():
             from core import updater
@@ -848,7 +933,7 @@ class App:
         threading.Thread(target=_run, daemon=True).start()
 
     def _on_update_done(self, res):
-        self.check_update_btn.configure(state="normal")
+        self._set_update_btn(True)
         if res.ok and res.has_update:
             self._log(f"已启动安装程序，升级到 v{res.latest}，请稍候…", status="ok")
             messagebox.showinfo(

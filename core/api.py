@@ -583,8 +583,10 @@ def batch_make(rows, common, session_file=None, progress=None, log=None) -> list
     if log:
         log(f'API 直连模式，共 {total} 条，每批 ≤{BATCH_SIZE}')
 
-    def emit(idx, k, ok, reason):
+    def emit(idx, k, ok, reason, serial=''):
         r = {'银行账号': k, '状态': '成功' if ok else '失败', '失败原因': reason}
+        if serial:
+            r['函证编号'] = serial
         results.append(r)
         if progress:
             progress(idx, total, r)
@@ -598,7 +600,7 @@ def batch_make(rows, common, session_file=None, progress=None, log=None) -> list
             head = resp.get('head', {})
             if head.get('returnCode') == '00000':
                 sn = ((resp.get('bizContent') or {}).get('upstreamEventSerialNo') or [''])[0]
-                emit(idx, k, True, f'编号 {sn}')
+                emit(idx, k, True, f'编号 {sn}', sn)
                 if log:
                     log(f'  {k} → {sn}')
                 return True
@@ -632,7 +634,7 @@ def batch_make(rows, common, session_file=None, progress=None, log=None) -> list
                 serials = (resp.get('bizContent') or {}).get('upstreamEventSerialNo') or []
                 for i, k in enumerate(keys):
                     sn = serials[i] if i < len(serials) else ''
-                    emit(idxs[i], k, True, f'编号 {sn}')
+                    emit(idxs[i], k, True, f'编号 {sn}', sn)
                     if log:
                         log(f'  {k} → {sn}')
                 batch_ok = True
@@ -768,7 +770,7 @@ def dispatch_make(rows, common=None, session_file=None, progress=None, log=None)
             head = resp.get('head', {})
             if head.get('returnCode') == '00000':
                 sn = ((resp.get('bizContent') or {}).get('upstreamEventSerialNo') or [''])[0]
-                r = {'银行账号': k, '状态': '成功', '失败原因': f'编号 {sn}'}
+                r = {'银行账号': k, '状态': '成功', '失败原因': f'编号 {sn}', '函证编号': sn}
             else:
                 r = {'银行账号': k, '状态': '失败', '失败原因': head.get('returnMessage', '未知')}
         except Exception as e:

@@ -168,6 +168,17 @@ class Worker(threading.Thread):
                     log=lambda m: self.on_progress(0, 0, m))
             # 制函类任务：把失败行在原模板中标红（便于核对/修正）
             if self.task in ("dispatch", "batch_make"):
+                # 测试模式：记录制函成功的函证编号，供关闭测试模式时精确删除
+                try:
+                    from core import test_mode
+                    if test_mode.is_enabled():
+                        serials = [r.get("函证编号") for r in (result or [])
+                                   if r.get("函证编号")]
+                        n = test_mode.record_serials(serials)
+                        if n:
+                            self.on_progress(0, 0, f'[测试模式] 已记录 {n} 条函证编号，关闭时将自动删除')
+                except Exception as e:
+                    self.on_progress(0, 0, f'[测试模式] 记录编号异常：{e}')
                 try:
                     failed = [r.get("银行账号") for r in (result or [])
                               if r.get("状态") != "成功"]

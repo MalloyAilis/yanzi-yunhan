@@ -19,7 +19,7 @@ else:
 
 # ---- 应用元信息（用于版本管理 / 打包 / 更新检查）----
 APP_NAME = "雁字云函"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 
 # ---- 用户数据目录（与程序文件分离，可写）----
 # 正规软件做法：程序文件只读放在安装目录，用户数据（登录态/下载结果/解密产物）
@@ -57,6 +57,7 @@ LOG_DIR = DATA_DIR / "logs"
 ATTACH_DIR = OUTPUT_DIR / "attachments"
 DOWNLOAD_DIR = OUTPUT_DIR / "批量下载"        # 按公司归档的下载根目录
 DOWNLOAD_STATE_FILE = DATA_DIR / "download_state.json"  # 下载状态标记(增量)
+TEST_MODE_FILE = DATA_DIR / "test_mode.json"            # 测试模式状态（{enabled, serials}，serial 为测试期函证编号清单）
 
 SITE = "https://bpbc.china-cba.net/"
 LOGIN_URL = SITE + "#/login"

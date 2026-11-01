@@ -10,7 +10,7 @@
 ; 每次发布前记得同步修改下方 MyAppVersion。
 
 #define MyAppName "雁字云函"
-#define MyAppVersion "1.0.2"
+#define MyAppVersion "1.0.3"
 #define MyAppPublisher "雁字云函"
 #define MyAppExeName "雁字云函.exe"
 
