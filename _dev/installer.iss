@@ -109,20 +109,17 @@ end;
 
 procedure InitializeWizard;
 var
-  OldDataDir: AnsiString;
   OldDataDirFile: string;
+  OldDataDir: AnsiString;
 begin
-  { 升级前：读取旧版安装目录下的 data_dir.txt，记住用户上次选的数据目录，}
-  { 供清理安装目录后回填，避免升级后用户数据目录被重置为默认。}
-  { 注意：必须在 InitializeWizard 里读（此时 app 常量已初始化），不能在 InitializeSetup 里读。}
-  OldDataDirFile := ExpandConstant('{app}\data_dir.txt');
-  if FileExists(OldDataDirFile) then
+  { 升级前：读取旧版安装目录下的 data_dir.txt，记住用户上次选的数据目录，供回填。
+    注意：向导阶段 app 常量尚未初始化，不能展开 app 常量；改用向导上的
+    安装目录输入框 WizardForm.DirEdit.Text（此时已可用）来定位 data_dir.txt。 }
+  OldDataDirFile := AddBackslash(WizardForm.DirEdit.Text) + 'data_dir.txt';
+  if FileExists(OldDataDirFile) and LoadStringFromFile(OldDataDirFile, OldDataDir) then
   begin
-    if LoadStringFromFile(OldDataDirFile, OldDataDir) then
-    begin
-      if Trim(OldDataDir) <> '' then
-        SavedDataDir := Trim(OldDataDir);
-    end;
+    if Trim(OldDataDir) <> '' then
+      SavedDataDir := Trim(OldDataDir);
   end;
 
   { 新增「选择数据目录」页：模板 / output / 解密函证 统一存放到用户所选根目录 }
@@ -136,7 +133,7 @@ begin
     ''
   );
   DataDirPage.Add('');
-  { 优先回填旧版数据目录；无旧版则用默认 }
+  { 默认回填：优先上次选择的数据目录（若有），否则用 %LOCALAPPDATA%\雁字云函 }
   if SavedDataDir <> '' then
     DataDirPage.Values[0] := SavedDataDir
   else
@@ -161,8 +158,8 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   DataDirFile: string;
 begin
-  { 安装文件前（ssInstall）：若是升级安装，先清空旧版程序文件，避免 _internal 等}
-  { 旧依赖残留累积。只清安装目录，不碰数据目录（数据目录在别处）。}
+  { 安装文件前（ssInstall）：此时 app 常量已确定。若是升级安装，先清空旧版程序
+    文件，避免 _internal 等旧依赖残留累积。只清安装目录，不碰数据目录。}
   if CurStep = ssInstall then
   begin
     IsUpgrade := FileExists(ExpandConstant('{app}\{#MyAppExeName}'));
