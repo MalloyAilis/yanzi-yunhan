@@ -27,6 +27,19 @@ def _set_dpi_aware():
 _set_dpi_aware()
 
 
+def _record_install_dir():
+    """记录安装目录，供「设置 → 软件更新」静默升级时回传 /DIR=。
+    否则用户当初装到 D 盘的，升级会落到 Program Files 变成两份。"""
+    try:
+        from core import config
+        config.record_install_dir()
+    except Exception:
+        pass
+
+
+_record_install_dir()
+
+
 def _report_startup_error(log_path, exc_text):
     """把启动期异常写入日志 + 弹窗（pythonw 无控制台，必须弹窗才能被看见）。"""
     try:

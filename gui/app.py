@@ -6,6 +6,7 @@
      图标方案: title('') + 顶层 hwnd(GetParent) 设类图标NULL + WM_SETICON(BIG=照片,SMALL=0)。
 """
 import json
+import os
 import queue
 import threading
 import time
@@ -216,6 +217,7 @@ class App:
         self.settings_win = None
         self.test_mode_var = None  # 测试模式开关变量（BooleanVar）
         self.settings_update_btn = None  # 设置面板里的「检查更新」按钮
+        self.pending_update = None       # 已检查到但尚未安装的 UpdateResult
 
         # tkinter 线程安全: Worker 线程只入队, 主线程轮询执行 UI 更新
         self.ui_queue = queue.Queue()
@@ -760,6 +762,7 @@ class App:
         def _on_close():
             self.settings_win = None
             self.settings_update_btn = None
+            self.settings_update_label = None
             win.destroy()
 
         win.protocol("WM_DELETE_WINDOW", _on_close)
@@ -982,9 +985,10 @@ class App:
             btn.configure(state="normal" if enabled else "disabled")
 
     def on_check_update(self):
-        """检查更新：联网比对版本，有新版则询问是否下载升级。"""
+        """检查更新：联网比对 GitHub Release 的版本号。"""
         self._log("正在检查更新…")
         self._set_update_btn(False)
+        self._set_update_label("正在检查…")
 
         def _run():
             from core import updater
@@ -998,53 +1002,99 @@ class App:
         threading.Thread(target=_run, daemon=True).start()
 
     def _on_update_result(self, res):
-        """主线程处理检查更新结果（弹窗提示）。"""
+        """主线程处理检查更新结果。"""
         self._set_update_btn(True)
         if not res.ok:
             self._log(res.message, status="warn")
-            messagebox.showinfo("检查更新", res.message)
+            self._set_update_label("检查失败")
+            messagebox.showwarning("检查更新", res.message)
             return
         if not res.has_update:
             self._log(res.message, status="ok")
+            self._set_update_label(res.message)
             messagebox.showinfo("检查更新", f"{res.message}\n\n无需更新。")
             return
-        # 有新版本
-        notes = res.notes or "（无更新说明）"
-        body = (f"发现新版本 v{res.latest}（当前 v{res.local}）\n\n"
-                f"更新内容：\n{notes}\n\n是否立即下载并更新？")
-        if not messagebox.askyesno("发现新版本", body, icon="info", default="yes"):
+        # 有新版本：按钮换成「立即更新」，详细说明放弹窗（避免撑坏设置面板布局）
+        self.pending_update = res
+        self._log(res.message, status="ok")
+        self._set_update_label(f"可更新至 v{res.latest}")
+        btn = getattr(self, "settings_update_btn", None)
+        if btn is not None and btn.winfo_exists():
+            btn.configure(text="立即更新", command=self._do_update)
+        notes = res.notes or "（本次发布未附更新说明）"
+        messagebox.showinfo(
+            "发现新版本",
+            f"发现新版本 v{res.latest}（当前 v{res.local}）\n\n"
+            f"更新内容：\n{notes}\n\n"
+            "点「立即更新」后程序会自动下载并升级，"
+            "期间会请求一次管理员权限。")
+
+    def _do_update(self):
+        """确认后下载 + 静默升级（安装器显示进度条）。"""
+        res = self.pending_update
+        if not res:
+            self.on_check_update()
+            return
+        if not messagebox.askyesno(
+                "立即更新",
+                f"现在下载并升级到 v{res.latest}？\n\n"
+                "下载完成后本程序会自动退出，由安装程序完成替换。",
+                default="yes"):
             self._log("已取消更新", status="warn")
             return
-        self._do_update(res)
-
-    def _do_update(self, res):
-        """确认后执行下载 + 静默升级。"""
-        self._log("开始下载更新…")
+        self._log(f"开始下载 v{res.latest}…")
         self._set_update_btn(False)
+        self._set_update_label("准备下载…")
 
         def _run():
             from core import updater
             try:
-                # 需要重新拿一次带 url 的结果（check_update 已含 url，但 run_update 会再校验）
                 result = updater.run_update(
-                    progress_cb=lambda step, text: self._log(f"[更新] {text}"))
+                    progress_cb=lambda text, pct: self.ui_queue.put(
+                        (self._on_update_progress, (text, pct))),
+                    result=res)
             except Exception as e:
                 result = updater.UpdateResult(ok=False, message=f"更新异常：{e}")
             self.ui_queue.put((self._on_update_done, (result,)))
 
         threading.Thread(target=_run, daemon=True).start()
 
+    def _set_update_label(self, text, color=None):
+        """更新设置面板里版本/进度那行小字（面板可能已关，需判空）。"""
+        lb = getattr(self, "settings_update_label", None)
+        if lb is not None and lb.winfo_exists():
+            lb.configure(text=text, text_color=color or SUB)
+
+    def _on_update_progress(self, text, pct):
+        """下载/校验进度回调（主线程）：完整信息进日志，面板只显示短句。"""
+        self._log(f"[更新] {text}")
+        if pct is not None:
+            self._set_update_label(f"下载中 {pct}%")
+
     def _on_update_done(self, res):
         self._set_update_btn(True)
         if res.ok and res.has_update:
-            self._log(f"已启动安装程序，升级到 v{res.latest}，请稍候…", status="ok")
+            self._log(f"安装程序已启动，正在升级到 v{res.latest}", status="ok")
+            self._set_update_label("正在安装…")
             messagebox.showinfo(
-                "正在更新",
+                "开始升级",
                 f"安装程序已启动，正在升级到 v{res.latest}。\n\n"
-                "升级完成后程序会自动重启。")
-        else:
-            self._log(res.message, status="err")
-            messagebox.showerror("更新失败", res.message)
+                "点击「确定」后本程序将自动退出，安装完成后会自动打开新版本。")
+            # 留出安装器解压的几秒，再退出以释放 exe/_internal 下的文件占用
+            self.root.after(800, self._quit_for_update)
+            return
+        self._set_update_btn(True)
+        self._set_update_label("更新失败")
+        self._log(res.message, status="err")
+        messagebox.showerror("更新失败", res.message)
+
+    def _quit_for_update(self):
+        """升级前退出：先正常销毁窗口，再强制结束进程（释放被占用的 dll/exe）。"""
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+        os._exit(0)
 
     def on_login(self):
         from core import browser

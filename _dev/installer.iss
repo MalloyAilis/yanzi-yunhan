@@ -10,7 +10,7 @@
 ; 每次发布前记得同步修改下方 MyAppVersion。
 
 #define MyAppName "雁字云函"
-#define MyAppVersion "2.0.2"
+#define MyAppVersion "2.0.3"
 #define MyAppPublisher "雁字云函"
 #define MyAppExeName "雁字云函.exe"
 
@@ -45,6 +45,12 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 
 ; 权限：需管理员（默认装 Program Files，用户也可自定义到任意盘符/目录）
 PrivilegesRequired=admin
+; 在线升级（/SILENT）时会用到下面两项：
+;   CloseApplications  —— 用 Restart Manager 关闭仍占用 exe/_internal 的旧进程，
+;                         静默模式下不弹「请关闭程序」，直接关。
+;   RestartApplications=no —— 不自动重启旧程序，由下方 [Run] 段负责拉起新版。
+CloseApplications=yes
+RestartApplications=no
 ; 升级安装：同 AppId 时覆盖旧版本，保留用户数据（data/output 不被清除）
 ; 更新器用 /VERYSILENT 调用时会自动处理运行中的进程
 
@@ -66,6 +72,10 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 [Run]
 ; 安装完成后可选启动程序
 Filename: "{app}\{#MyAppExeName}"; Description: "运行 {#MyAppName}"; Flags: nowait postinstall skipifsilent
+; 在线升级（静默安装）专用：/SILENT 下不显示完成页，这里直接把新版拉起来。
+; runasoriginaluser：安装器是提权进程，用它以「原来的普通用户」身份启动程序，
+; 避免升级后程序变成管理员权限运行（会导致拖拽失效、映射网络盘看不到等怪问题）。
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: IsSilentUpgrade
 
 [UninstallDelete]
 ; 卸载时清理运行时数据（可选项，默认保留用户数据，此处保留 data/output 不删）
@@ -76,6 +86,12 @@ var
   DataDirPage: TInputDirWizardPage;
   SavedDataDir: string;
   IsUpgrade: Boolean;
+
+{ 是否为静默安装（程序内「立即更新」走 /SILENT）。[Run] 段用它决定是否自动拉起新版。 }
+function IsSilentUpgrade: Boolean;
+begin
+  Result := WizardSilent;
+end;
 
 { 清理安装目录下旧版程序文件（升级时调用），保留 data_dir.txt（记录用户数据目录）。}
 procedure CleanOldInstall(const AppDir: string);

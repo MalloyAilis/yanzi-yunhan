@@ -18,7 +18,7 @@ else:
 
 # ---- 应用元信息（用于版本管理 / 打包 / 更新检查）----
 APP_NAME = "雁字云函"
-APP_VERSION = "2.0.2"
+APP_VERSION = "2.0.3"
 
 # ---- 用户设置持久化（自定义数据根目录）----
 # settings.json 固定放在 Windows 用户目录 %LOCALAPPDATA%\雁字云函\ 下（总是可写，
@@ -35,6 +35,8 @@ def _resolve_settings_dir() -> Path:
 
 SETTINGS_DIR = _resolve_settings_dir()
 SETTINGS_FILE = SETTINGS_DIR / "settings.json"
+# 安装目录记录（程序启动时写入，升级器读它给安装包传 /DIR=）
+INSTALL_DIR_FILE = SETTINGS_DIR / "install_dir.txt"
 
 
 def load_settings() -> dict:
@@ -60,6 +62,35 @@ def save_settings(data: dict) -> bool:
         return True
     except Exception:
         return False
+
+
+# ---- 安装目录记录（供静默在线升级用）----
+# 为什么需要：安装器默认装到 Program Files，而用户当初可能改到了 D 盘。
+# 静默升级（/SILENT）不会弹出目录选择页，若不显式传 /DIR=，就会装到默认路径，
+# 结果是新旧两份并存、快捷方式指向旧版。所以每次启动把当前 BASE_DIR 记下来，
+# 升级时 core/updater.py 读到它并回传给安装器。
+def record_install_dir() -> Path | None:
+    """记录当前程序所在目录（仅打包运行时有意义；源码模式不写）。"""
+    if not getattr(sys, "frozen", False):
+        return None
+    try:
+        SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
+        INSTALL_DIR_FILE.write_text(str(BASE_DIR), encoding="utf-8")
+        return BASE_DIR
+    except Exception:
+        return None
+
+
+def load_install_dir() -> Path | None:
+    """读取上次记录的安装目录；未记录或目录已不存在时返回 None。"""
+    try:
+        if INSTALL_DIR_FILE.exists():
+            v = INSTALL_DIR_FILE.read_text(encoding="utf-8").strip()
+            if v and Path(v).is_dir():
+                return Path(v)
+    except Exception:
+        pass
+    return None
 
 
 # ---- 用户数据目录（与程序文件分离，可写）----
