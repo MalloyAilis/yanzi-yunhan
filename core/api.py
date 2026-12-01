@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """平台 API 层（L3 直连）：跳过 DOM 自动化，直接调 batchApply 等接口。
-设计: docs/ARCHITECTURE.md（板块七 批量制函，API 路径）。
 职责: 读 token → 解析 projectId/enterpriseId/bankId/cnaps/省市 → SM4 加密账号 →
       POST /api/v1/confirm/office/batchApply。仅保存待提交(confirmationSysStatus=010)，
       绝不提交（与 UI 安全边界一致）。

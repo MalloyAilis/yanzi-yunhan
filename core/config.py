@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """路径常量与配置加载
-设计文档: docs/ARCHITECTURE.md 板块二（配置与路径）
 职责: BASE_DIR 双模式(源码/打包)、data/output/templates 路径、平台URL、模板路径、
      站点地图读写。新增功能需在此加路径/URL 常量。
 """
@@ -19,7 +18,7 @@ else:
 
 # ---- 应用元信息（用于版本管理 / 打包 / 更新检查）----
 APP_NAME = "雁字云函"
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
 
 # ---- 用户设置持久化（自定义数据根目录）----
 # settings.json 固定放在 Windows 用户目录 %LOCALAPPDATA%\雁字云函\ 下（总是可写，

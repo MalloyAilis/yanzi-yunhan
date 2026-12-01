@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """模板目录：templates/ 下的 *.xlsx 即模板（去注册制，无 index.json）。
-设计文档: docs/ARCHITECTURE.md 板块五（模板）。
 职责: 扫描模板文件夹供 GUI 下拉框使用 + 按名称取路径。
 """
 from core import config

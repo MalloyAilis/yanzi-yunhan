@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """后台任务线程（任务分发 + 会话校验）
-设计文档: docs/ARCHITECTURE.md 板块十三（后台任务线程）
 职责: Worker(threading.Thread) 后台执行任务避免阻塞 GUI。
      新增功能流程: app.py FUNCTIONS 注册 → App.on_* → 本文件加 elif 分支。
      线程约定: run() 内只经 on_progress/on_done 回调(它们转主线程 ui_queue),

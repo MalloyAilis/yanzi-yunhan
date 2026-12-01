@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """会话/token 纯逻辑处理（不接触浏览器）
-设计文档: docs/ARCHITECTURE.md 板块四（会话逻辑）
 职责: session.json 存在性判断 + 手动 token 存取。纯逻辑以便 pytest 无网测试。
 """
 from pathlib import Path

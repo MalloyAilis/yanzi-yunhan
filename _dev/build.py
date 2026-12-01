@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
 """用 PyInstaller 打包成单 exe（onedir 模式）
-设计文档: docs/ARCHITECTURE.md 板块十四（打包与分发）
 职责: 生成 dist/雁字云函/。运行时调用系统已安装的 Chrome/Edge，
      分发包不再外置浏览器；分发时补模板/ico/说明即可，
-     详见 ARCHITECTURE.md 十七节"分发部署"标准动作。
+     详见 README 的「构建安装包」一节。
 """
 import os
 import PyInstaller.__main__

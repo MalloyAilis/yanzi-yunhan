@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """雁字云函 入口
-设计文档: docs/ARCHITECTURE.md 板块一（入口与启动）
 职责: DPI 声明(必须在建窗前) + 启动 GUI。修改入口逻辑见该文档。
 """
 import ctypes

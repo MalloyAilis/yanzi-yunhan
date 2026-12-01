@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """Playwright 封装：唯一接触浏览器的模块
-设计文档: docs/ARCHITECTURE.md 板块三（浏览器封装）
 职责: 打开浏览器/登录会话判定(JWT exp)/弹窗处理。其余 core 模块只拿 page，
      不直接 import playwright。登录态 = localStorage token(约5分钟过期,活动续期)。
 

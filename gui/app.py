@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """雁字云函 GUI（customtkinter，暖奶油单色）
-设计文档: docs/ARCHITECTURE.md 板块十二（GUI）
 职责: 主界面(登录常驻顶栏 + Tabview 功能面板 + 日志区)。
-     新增功能: FUNCTIONS 注册表 + App.on_* 方法(见 ARCHITECTURE.md 扩展指南)。
+     新增功能: FUNCTIONS 注册表 + App.on_* 方法（见本文件 FUNCTIONS 注册表与 App.on_* 方法）。
      线程安全: Worker 只入 ui_queue, 主线程 _poll_ui 轮询执行。
      图标方案: title('') + 顶层 hwnd(GetParent) 设类图标NULL + WM_SETICON(BIG=照片,SMALL=0)。
 """

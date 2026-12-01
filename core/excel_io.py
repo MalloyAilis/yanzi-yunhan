@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """Excel 读写：发函清单模板、清单读取、结果表写入
-设计文档: docs/ARCHITECTURE.md 板块五（Excel 读写与模板）
 职责: 三套模板(发函清单/批量制函/公司清单)生成 + 清单读取 + 结果写入。
      表头常量是 dispatcher 读取字段的唯一事实来源——改模板必须同步 dispatcher。
 """

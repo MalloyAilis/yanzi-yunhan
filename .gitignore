@@ -55,3 +55,23 @@ build/
 # 环境
 .env
 .github_token
+
+# ============ 内部开发资料（不随开源仓库发布，仅本地留存）============
+# 架构归档 / 平台逆向分析 / 开发档案：含平台接口细节与历史会话，不公开
+docs/ARCHITECTURE.md
+docs/开发档案.md
+docs/函证管理界面解析.md
+docs/发布操作指南.md
+docs/superpowers/
+# 开发辅助脚本与中间产物（构建只需 build.py + installer.iss + requirements.txt）
+_dev/api_push.py
+_dev/release.py
+_dev/build_clean_dist.py
+_dev/ui_text_build.py
+_dev/ui_text_apply.py
+_dev/ui_text_spec.json
+_dev/界面文字清单.xlsx
+_dev/version.json
+# 开发报告（内部留档）
+开发报告.md
+开发报告.docx
