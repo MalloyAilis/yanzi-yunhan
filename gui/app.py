@@ -55,14 +55,14 @@ FUNCTIONS = [
         "tab": "发函管理",
         "items": [
             {
-                "title": "批量发函（逐条制函）",
+                "title": "函证制作",
                 "desc": "按发函清单逐条自动制作函证。清单需含「询证开始日期 / 询证结束日期」列。",
                 "template": config.DISPATCH_TEMPLATE,
                 "action": "开始执行",
                 "handler": "on_dispatch",
             },
             {
-                "title": "批量制函（一窗口多函证）",
+                "title": "批量制函",
                 "desc": "一窗口多函证批量生成，保存为待提交状态，不会实际提交。",
                 "template": config.BATCH_MAKE_TEMPLATE,
                 "action": "开始执行",
@@ -74,16 +74,15 @@ FUNCTIONS = [
 
 # 两步功能（选模板 → 执行）的模板映射
 TEMPLATE_FUNCS = {
-    "on_dispatch": (config.DISPATCH_TEMPLATE, "选择发函清单模板（函证制作/逐条制函）"),
-    "on_batch_make": (config.BATCH_MAKE_TEMPLATE, "选择批量制函模板（一窗口多函证）"),
-    "on_batch_download": (config.COMPANY_LIST_TEMPLATE, "选择公司清单模板（批量下载按公司筛选）"),
+    "on_dispatch": (config.DISPATCH_TEMPLATE, "选择发函清单模板"),
+    "on_batch_make": (config.BATCH_MAKE_TEMPLATE, "选择批量制函模板"),
+    "on_batch_download": (config.COMPANY_LIST_TEMPLATE, "选择公司清单模板"),
 }
 
 # 批量下载功能定义（挂在「函证解密」标签页上部，下载后自动解密）
 DOWNLOAD_FN = {
     "title": "批量下载（自动解密）",
-    "desc": "按公司清单下载「待验收」回函附件，下载后自动调用国密解密引擎解密"
-            "（不影响下方「批量自动化解密」单独使用）。",
+    "desc": "下载回函并解密。",
     "template": config.COMPANY_LIST_TEMPLATE,
     "action": "开始下载并解密",
     "handler": "on_batch_download",
@@ -671,7 +670,7 @@ class App:
             return None
         p = template_manager.get_path(name)
         if p is None:
-            self._log(f"模板 [{name}] 文件不存在，请把模板放入 templates/ 文件夹（或点「打开模板文件夹」）", status="err")
+            self._log(f"模板 [{name}] 文件不存在，请把模板放入 templates/ 文件夹（或点「templates」）", status="err")
         return p
 
     def on_dispatch(self):
@@ -740,22 +739,16 @@ class App:
         self._build_settings_window()
 
     def _build_settings_window(self):
+        win_w = 480
         win = ctk.CTkToplevel(self.root)
         win.title("设置")
-        win.geometry("460x460")
+        # 先给一个初始尺寸，内容建完后按实际需求高度自适应（见方法末尾）
+        win.geometry(f"{win_w}x320")
         win.resizable(False, False)
         win.configure(fg_color=SURF)
         # 设为父窗口的 transient 子窗口：始终浮在主窗口之上，不会藏到后面
         try:
             win.transient(self.root)
-        except Exception:
-            pass
-        # 居中于主窗口
-        try:
-            win.update_idletasks()
-            x = self.root.winfo_x() + (self.root.winfo_width() - 460) // 2
-            y = self.root.winfo_y() + (self.root.winfo_height() - 460) // 2
-            win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
         except Exception:
             pass
         self.settings_win = win
@@ -794,8 +787,7 @@ class App:
 
         ctk.CTkLabel(
             body,
-            text="开启后，本账号制作的函证编号将被记录；关闭测试模式时，"
-                 "按编号精确删除这些测试函证。",
+            text="开启期间制作的函证最终不会保存。",
             font=self.fxs, text_color=SUB, justify="left", anchor="w",
             wraplength=360).pack(anchor="w", pady=(6, 0))
 
@@ -820,8 +812,7 @@ class App:
 
         ctk.CTkLabel(
             body,
-            text="数据目录统一存放模板、output（下载/导出）、解密函证 等运行产物。"
-                 "修改后需重启程序生效。",
+            text="templates、output、解密函证",
             font=self.fxs, text_color=SUB, justify="left", anchor="w",
             wraplength=400).pack(anchor="w", pady=(6, 0))
 
@@ -849,6 +840,28 @@ class App:
             upd_row, text=f"当前版本 v{config.APP_VERSION}", font=self.fxs,
             text_color=SUB)
         self.settings_update_label.pack(side="left", padx=(10, 0))
+
+        # --- 按内容自适应窗口高度（原来写死 460 会裁掉底部「软件更新」区域）---
+        # 文案换行行数、私钥路径长短都会影响高度，这里统一按 body 的实际需求高度定尺寸，
+        # 并居中于主窗口；仅当超过屏幕可用高度时才允许手动拉高。
+        try:
+            win.update_idletasks()
+            # winfo_* 返回物理像素，而 geometry 用的是逻辑像素（CTk 按 DPI 缩放），
+            # 所以要先除以缩放系数，否则窗口会按 1.5 倍撑得过高。
+            try:
+                scale = ctk.ScalingTracker.get_widget_scaling(win) or 1.0
+            except Exception:
+                scale = 1.0
+            need_h = body.winfo_reqheight() / scale + 36   # body 上下各留 18 的 pady
+            max_h = win.winfo_screenheight() / scale * 0.88
+            win_h = int(min(need_h, max_h))
+            if need_h > max_h:
+                win.resizable(False, True)
+            x = self.root.winfo_x() + (self.root.winfo_width() - win_w) // 2
+            y = self.root.winfo_y() + (self.root.winfo_height() - win_h) // 2
+            win.geometry(f"{win_w}x{win_h}+{max(x, 0)}+{max(y, 0)}")
+        except Exception:
+            win.geometry(f"{win_w}x500")
 
     def _refresh_dir_label(self):
         """刷新目录设置里的当前数据目录显示。"""
@@ -914,7 +927,7 @@ class App:
         enabled = bool(self.test_mode_var.get())
         if enabled:
             test_mode.enable()
-            self._log("测试模式已开启：此期间制作的函证编号将被记录，关闭时自动删除", status="warn")
+            self._log("测试模式已开启。", status="warn")
         else:
             serials = test_mode.disable_and_take_serials()
             if not serials:
@@ -1185,7 +1198,7 @@ class App:
         # 刷新模板列表按钮：向 templates/ 文件夹新增/删除模板后，无需重启即可刷新下拉框
         self._button(row, "↻", self._refresh_template_menus,
                      kind="secondary", width=34).pack(side="right", padx=(6, 0))
-        self._button(row, "打开模板文件夹", self.on_open_template_folder,
+        self._button(row, "templates", self.on_open_template_folder,
                      kind="secondary").pack(side="right")
 
     # ---------- 函证解密标签页（上部：批量下载+自动解密；下部：单独解密） ----------
