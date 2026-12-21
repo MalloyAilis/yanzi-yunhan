@@ -344,6 +344,10 @@ class App:
         self.tabview.add("函证解密")
         self._build_encdec_tab()
 
+        # 删除待提交函证（护栏：仅待提交 + 预览确认）
+        self.tabview.add("删除函证")
+        self._build_delete_tab()
+
     def on_open_template_folder(self):
         """打开模板文件夹（templates/）——模板即该目录下的 xlsx 文件。"""
         try:
@@ -1239,6 +1243,232 @@ class App:
         self.run_buttons[handler].pack(side="left")
         ctk.CTkLabel(btnrow, text="  输出：output/函证状态/函证状态_日期_序号.xlsx（不覆盖）",
                      font=self.fxs, text_color=SUB).pack(side="left")
+
+    # ---------- 删除待提交函证（独立标签页） ----------
+    def _build_delete_tab(self):
+        tab = self.tabview.tab("删除函证")
+        body = ctk.CTkFrame(tab, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=16, pady=10)
+
+        ctk.CTkLabel(body, text="删除待提交函证", font=self.fh,
+                     text_color=TEXT, anchor="w").pack(anchor="w")
+        ctk.CTkLabel(body,
+                     text="只删除「待提交(事务所)」状态的函证，已提交/其它状态自动跳过。"
+                          "删除不可恢复，执行前会先给出清单确认。",
+                     font=self.fs, text_color=SUB, justify="left",
+                     anchor="w", wraplength=760).pack(anchor="w", pady=(2, 0))
+
+        # 第一步：导出判断表
+        ctk.CTkLabel(body, text="第一步：按项目导出待提交清单（Excel，含制作时录入的信息）",
+                     font=self.fs, text_color=TEXT, anchor="w").pack(anchor="w", pady=(12, 2))
+        row1 = ctk.CTkFrame(body, fg_color="transparent")
+        row1.pack(anchor="w")
+        ctk.CTkLabel(row1, text="项目名称", font=self.fxs, text_color=SUB).pack(side="left")
+        self.del_project_entry = ctk.CTkEntry(
+            row1, width=300, height=28, font=self.fs, fg_color=INPUT,
+            border_color=BORDER, corner_radius=6, text_color=TEXT,
+            placeholder_text="留空 = 全部待提交")
+        self.del_project_entry.pack(side="left", padx=(6, 0))
+        self.del_export_btn = self._button(row1, "导出待提交清单", self.on_del_export,
+                                           kind="secondary")
+        self.del_export_btn.pack(side="left", padx=(8, 0))
+
+        # 第二步：打√后读回删除
+        ctk.CTkLabel(body,
+                     text="第二步：在导出表格最后一列「需要删除（打√）」给要删的行打 √ 并保存，"
+                          "再点下面按钮选择这个表格。",
+                     font=self.fs, text_color=TEXT, anchor="w", justify="left",
+                     wraplength=760).pack(anchor="w", pady=(10, 2))
+        row2 = ctk.CTkFrame(body, fg_color="transparent")
+        row2.pack(anchor="w")
+        self.del_pick_btn = self._button(row2, "选择判断表并删除", self.on_del_checklist_choose,
+                                         kind="primary")
+        self.del_pick_btn.pack(side="left")
+        ctk.CTkLabel(row2, text="  导出目录：output/删除记录/", font=self.fxs,
+                     text_color=SUB).pack(side="left")
+
+        # 备选：直接粘贴编号
+        ctk.CTkLabel(body, text="备选：直接粘贴函证编号（每行一个，也可用空格/逗号分隔）",
+                     font=self.fs, text_color=TEXT, anchor="w").pack(anchor="w", pady=(12, 2))
+        self.del_textbox = ctk.CTkTextbox(body, height=46, font=self.fs, fg_color=INPUT,
+                                          border_color=BORDER, border_width=1, corner_radius=6,
+                                          text_color=TEXT, wrap="none")
+        self.del_textbox.pack(fill="x")
+        row3 = ctk.CTkFrame(body, fg_color="transparent")
+        row3.pack(anchor="w", pady=(8, 0))
+        self.del_exec_btn = self._button(row3, "按编号预览并删除", self.on_delete_begin,
+                                         kind="secondary")
+        self.del_exec_btn.pack(side="left")
+
+    def on_del_export(self):
+        """按项目导出待提交判断表（后台线程）。"""
+        project = self.del_project_entry.get().strip()
+        self._set_enabled(self.del_export_btn, False)
+        self._log(f"正在导出待提交清单（项目：{project or '全部'}）…")
+
+        def _run():
+            from core import bulk_delete
+            try:
+                path, n = bulk_delete.export_checklist(project=project)
+            except Exception as e:
+                self.ui_queue.put((self._on_del_exported,
+                                   (None, None, f"{type(e).__name__}: {e}")))
+                return
+            self.ui_queue.put((self._on_del_exported, (path, n, None)))
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _on_del_exported(self, path, n, err):
+        self._set_enabled(self.del_export_btn, True)
+        if err:
+            self._log(f"导出待提交清单失败：{err}", status="err")
+            messagebox.showerror("导出失败", err)
+            return
+        if not n:
+            msg = "没有符合条件的「待提交(事务所)」函证。"
+            self._log(msg, status="warn")
+            messagebox.showinfo("导出结果", msg)
+            return
+        self._log(f"已导出 {n} 条待提交函证：{path}", status="ok")
+        try:
+            os.startfile(str(path))
+        except Exception:
+            pass
+        messagebox.showinfo(
+            "导出完成",
+            f"已导出 {n} 条待提交函证：\n{path}\n\n"
+            "请在最后一列「需要删除（打√）」给要删的行打 √，保存后回来点"
+            "「选择判断表并删除」。")
+
+    def on_del_checklist_choose(self):
+        """选择打过 √ 的判断表 → 解析 → 校验 → 预览确认。"""
+        from core import bulk_delete
+        init_dir = bulk_delete.CHECK_OUT_DIR
+        f = filedialog.askopenfilename(
+            title="选择已打 √ 的判断表",
+            initialdir=str(init_dir if init_dir.exists() else config.OUTPUT_DIR),
+            filetypes=[("Excel 表格", "*.xlsx")])
+        if not f:
+            return
+        try:
+            parsed = bulk_delete.read_checklist(f)
+        except Exception as e:
+            self._log(f"读取判断表失败：{e}", status="err")
+            messagebox.showerror("读取失败", str(e))
+            return
+        if parsed.get("error"):
+            self._log(f"判断表读取失败：{parsed['error']}", status="err")
+            messagebox.showerror("判断表有问题", parsed["error"])
+            return
+        if parsed.get("note"):
+            self._log(parsed["note"], status="warn")
+        serials = parsed.get("serials") or []
+        if not serials:
+            msg = (f"判断表共 {parsed['total']} 行，没有在「{parsed['check_col']}」"
+                   "列打 √ 的行。")
+            self._log(msg, status="warn")
+            messagebox.showinfo("没有要删除的", msg)
+            return
+        self._log(f"判断表共 {parsed['total']} 行，打 √ {len(serials)} 行，开始校验当前状态…")
+        self._set_enabled(self.del_pick_btn, False)
+        self._run_del_preview(serials)
+
+    def _run_del_preview(self, serials):
+        def _run():
+            from core import bulk_delete
+            try:
+                pv = bulk_delete.preview(serials)
+            except Exception as e:
+                self.ui_queue.put((self._on_del_preview,
+                                   (None, f"{type(e).__name__}: {e}")))
+                return
+            self.ui_queue.put((self._on_del_preview, (pv, None)))
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    @staticmethod
+    def _del_row_text(r):
+        return (f"{r.get('函证编号', '')}   {r.get('被审计企业', '')}   "
+                f"{r.get('银行名称', '')}   {r.get('制作时间', '')}")
+
+    def on_delete_begin(self):
+        """备选：粘贴编号 → 校验 → 预览确认。"""
+        from core import bulk_delete
+        try:
+            serials = bulk_delete.parse_serials(self.del_textbox.get("1.0", "end"))
+        except Exception:
+            serials = []
+        if not serials:
+            messagebox.showinfo("删除待提交函证", "没有待删除的编号。请粘贴函证编号后重试。")
+            return
+        self._set_enabled(self.del_exec_btn, False)
+        self._log(f"正在校验 {len(serials)} 个编号的当前状态…")
+        self._run_del_preview(serials)
+
+    def _on_del_preview(self, pv, err):
+        if err:
+            self._set_enabled(self.del_exec_btn, True)
+            self._set_enabled(self.del_pick_btn, True)
+            self._log(f"校验待删清单失败：{err}", status="err")
+            messagebox.showerror("校验失败", err)
+            return
+        to_delete, skipped = pv["to_delete"], pv["skipped"]
+        if not to_delete:
+            self._set_enabled(self.del_exec_btn, True)
+            self._set_enabled(self.del_pick_btn, True)
+            msg = ("这些编号都不在待提交清单里（可能已提交、已删除或编号有误），"
+                   "没有可删的函证。")
+            self._log(msg, status="warn")
+            messagebox.showinfo("无可删除", msg)
+            return
+        lines = [self._del_row_text(r) for r in to_delete[:15]]
+        if len(to_delete) > 15:
+            lines.append(f"…… 还有 {len(to_delete) - 15} 条（完整清单见导出结果）")
+        msg = (f"即将删除 {len(to_delete)} 条待提交函证（删除后不可恢复）：\n\n"
+               + "\n".join(lines))
+        if skipped:
+            msg += f"\n\n有 {len(skipped)} 个编号不在待提交清单，将跳过、不会调用删除。"
+        msg += "\n\n确认删除？"
+        if not messagebox.askyesno("确认删除待提交函证", msg, icon="warning", default="no"):
+            self._set_enabled(self.del_exec_btn, True)
+            self._set_enabled(self.del_pick_btn, True)
+            self._log("已取消删除", status="warn")
+            return
+        targets = [r["函证编号"] for r in to_delete]
+        self._log(f"开始删除 {len(targets)} 条待提交函证…")
+        threading.Thread(target=self._del_worker, args=(targets,), daemon=True).start()
+
+    def _del_worker(self, serials):
+        from core import bulk_delete
+        try:
+            results = bulk_delete.delete_many(
+                serials,
+                progress=lambda i, total, rec: self._log(
+                    f"[删除] {i}/{total} {rec.get('函证编号', '')} {rec.get('结果', '')}"
+                    + (f"，{rec.get('说明')}" if rec.get("说明") else "")),
+                log=lambda m: self._log(f"[删除] {m}"))
+            path = bulk_delete.export_results(results)
+            self.ui_queue.put((self._on_del_done, (results, path)))
+        except Exception as e:
+            self._log(f"删除异常：{type(e).__name__}: {e}", status="err")
+            self.ui_queue.put((self._on_del_done, (None, None)))
+
+    def _on_del_done(self, results, path):
+        self._set_enabled(self.del_exec_btn, True)
+        self._set_enabled(self.del_pick_btn, True)
+        if not results:
+            messagebox.showerror("删除失败", "删除过程异常，详情见日志。")
+            return
+        ok = sum(1 for r in results if r.get("结果") == "已删除")
+        skip = sum(1 for r in results if r.get("结果") == "跳过")
+        fail = len(results) - ok - skip
+        self._log(f"删除完成：成功 {ok} 条，跳过 {skip} 条，失败 {fail} 条", status="ok")
+        extra = ""
+        if path:
+            extra = f"\n\n结果已导出：\n{path}"
+            self._log(f"删除结果已导出：{path}")
+        messagebox.showinfo("删除完成",
+                            f"成功删除 {ok} 条，跳过 {skip} 条，失败 {fail} 条。{extra}")
 
     # ---------- 打开模板文件夹 ----------
     def _build_open_folder_row(self, tab):
